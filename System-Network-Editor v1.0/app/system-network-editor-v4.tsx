@@ -1,0 +1,2281 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent,
+} from "react";
+import {
+  Braces,
+  Copy,
+  Download,
+  FileDown,
+  FilePlus2,
+  FolderOpen,
+  Grid2X2,
+  Link2,
+  Maximize2,
+  Minus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
+  Redo2,
+  Save,
+  Trash2,
+  Undo2,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { Switch } from "@/components/ui/switch";
+import {
+  DEFAULT_PROJECT,
+  LEGACY_STORAGE_KEY,
+  ROW_HEIGHT,
+  STORAGE_KEY,
+  cloneProject,
+  conditionPoint,
+  entrySourcePoint,
+  featureInputPoint,
+  featureLabelPoint,
+  featureOutputPoint,
+  featureY,
+  labelOffset,
+  labelSvgStyle,
+  makeId,
+  makeSystem,
+  migrateLegacyProject,
+  nodeHeight,
+  normalizeProject,
+  projectBounds,
+  recursiveEndpoints,
+  realizationGeometry,
+  recursiveWaypoints,
+  relationTouchesFeature,
+  relationTouchesSystem,
+  resolveAnchor,
+  shallowBracePath,
+  squareBracketPath,
+  systemCentreY,
+  type AnchorRef,
+  type Feature,
+  type FontFamily,
+  type FontStyle,
+  type LabelStyle,
+  type Point,
+  type Project,
+  type Relation,
+  type Realization,
+  type RealizationRule,
+  type RelationKind,
+  type SimultaneityGroup,
+  type SystemNode,
+  type Typography,
+} from "./network-model";
+
+type LabelRef = {
+  systemId: string;
+  kind: "entry" | "feature" | "name";
+  key: string;
+};
+
+type ToolKind = Exclude<RelationKind, "conditional"> | "simultaneity";
+type InitialKind = "basic" | "simultaneity" | "slanted" | "simul-delicacy";
+type ToolState = {
+  kind: ToolKind;
+  anchors: AnchorRef[];
+  systemIds: string[];
+  groupId?: string;
+};
+
+const TOOL_META: Array<{
+  kind: InitialKind | ToolKind;
+  name: string;
+  zh: string;
+  description: string;
+}> = [
+  { kind: "basic", name: "Single System", zh: "单系统", description: "One entry condition selects two or more features" },
+  { kind: "simultaneity", name: "Simultaneous System", zh: "合选系统", description: "two systems share the same entry condition" },
+  { kind: "slanted", name: "Slanted System", zh: "倾斜系统", description: "Clined features shown on a slanted branch" },
+  { kind: "simul-delicacy", name: "Combined Selection", zh: "可单选或同时选择", description: "Features can be selected separately or together" },
+  { kind: "conjunction", name: "Conjunctive Entry", zh: "合取入口", description: "Two features jointly enter a system" },
+  { kind: "disjunction", name: "Disjunctive Entry", zh: "析取入口", description: "Features → right-facing bracket → arrow → system bracket" },
+  { kind: "recursive", name: "Recursive Relation", zh: "递归关系", description: "Connect a feature back to a condition or feature" },
+];
+
+const TEXT_COLORS = [
+  { name: "Black", value: "#111111" },
+  { name: "Red", value: "#d13b37" },
+  { name: "Orange", value: "#dd7226" },
+  { name: "Yellow", value: "#b38b00" },
+  { name: "Green", value: "#25824c" },
+  { name: "Blue", value: "#2968b3" },
+  { name: "Indigo", value: "#6049a9" },
+  { name: "Violet", value: "#934a9b" },
+];
+
+function TextColorPicker({ value, onChange, label }: { value?: string; onChange: (color: string) => void; label: string }) {
+  return <fieldset className="sn-color-picker"><legend>{label}</legend><div className="sn-color-options">
+    {TEXT_COLORS.map((color) => <button type="button" key={color.value} className={value === color.value || (!value && color.name === "Black") ? "is-active" : ""} title={color.name} aria-label={`${label}: ${color.name}`} aria-pressed={value === color.value || (!value && color.name === "Black")} style={{ backgroundColor: color.value }} onClick={() => onChange(color.value)} />)}
+  </div></fieldset>;
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function safeFilename(name: string) {
+  return name.trim().replace(/[^a-z0-9-_]+/gi, "-").replace(/^-|-$/g, "") || "system-network";
+}
+
+function getLabelStyle(system: SystemNode, label: LabelRef): LabelStyle | undefined {
+  if (label.kind === "entry") return system.entryTextStyle;
+  if (label.kind === "name") return system.nameTextStyle;
+  return system.features.find((feature) => feature.id === label.key)?.textStyle;
+}
+
+function ensureLabelStyle(system: SystemNode, label: LabelRef): LabelStyle {
+  if (label.kind === "entry") {
+    system.entryTextStyle ??= {};
+    return system.entryTextStyle;
+  }
+  if (label.kind === "name") {
+    system.nameTextStyle ??= {};
+    return system.nameTextStyle;
+  }
+  const feature = system.features.find((item) => item.id === label.key);
+  if (!feature) return {};
+  feature.textStyle ??= {};
+  return feature.textStyle;
+}
+
+function relationLabel(kind: RelationKind) {
+  return {
+    delicacy: "Delicacy",
+    conjunction: "Conjunctive entry",
+    disjunction: "Disjunctive entry",
+    conditional: "Legacy conditional marking",
+    recursive: "Recursive connection",
+  }[kind];
+}
+
+function toolInstruction(tool: ToolState | null) {
+  if (!tool) return "Choose a convention, then select its anchors on the canvas.";
+  if (tool.kind === "simultaneity") {
+    const minimum = tool.groupId ? 1 : 2;
+    return tool.systemIds.length < minimum
+      ? `Click ${minimum - tool.systemIds.length} more system bracket${minimum - tool.systemIds.length === 1 ? "" : "s"} on the canvas.`
+      : `${tool.systemIds.length} selected. Click more brackets or Finish grouping.`;
+  }
+  if (tool.kind === "delicacy") {
+    return tool.anchors.length === 0 ? "Choose a source feature." : "Choose the target system bracket.";
+  }
+  if (tool.kind === "conjunction" || tool.kind === "disjunction") {
+    if (tool.anchors.length === 0) return "Choose the first source feature.";
+    if (tool.anchors.length === 1) return "Choose the second source feature.";
+    return "Choose the target system bracket.";
+  }
+  return tool.anchors.length === 0 ? "Choose the looping feature (such as go)." : "Choose the entry condition of the same system to loop back, or another target.";
+}
+
+function TemplatePreview({ kind }: { kind: InitialKind | ToolKind }) {
+  return (
+    <svg viewBox="0 0 150 54" role="img" aria-label={`${kind} preview`}>
+      <defs>
+        <marker id={`mini-arrow-${kind}`} viewBox="0 0 9 9" markerWidth="7" markerHeight="7" refX="8.5" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0 0 L9 4.5 L0 9 Z" fill="currentColor" />
+        </marker>
+      </defs>
+      {kind === "slanted" ? (
+        <>
+          <path d="M75 5 L38 49 M75 5 H84 M56 27 H65 M38 49 H47" className="template-preview-line" />
+          <path d="M24 27 H56" className="template-preview-line" markerEnd={`url(#mini-arrow-${kind})`} />
+          <text x="89" y="9" className="template-preview-label">high</text><text x="70" y="30" className="template-preview-label">median</text><text x="52" y="51" className="template-preview-label">low</text>
+        </>
+      ) : kind === "simul-delicacy" ? (
+        <>
+          <text x="4" y="29" className="template-preview-label">a</text>
+          <path d="M18 27 H47" className="template-preview-line" markerEnd={`url(#mini-arrow-${kind})`} />
+          <path d={shallowBracePath(65, 3, 51, -1)} className="template-preview-line" />
+          <path d="M77 11 H65 V43 H77" className="template-preview-line template-preview-square" />
+          <text x="84" y="16" className="template-preview-label">b</text><text x="84" y="47" className="template-preview-label">c</text>
+        </>
+      ) : kind === "simultaneity" ? (
+        <>
+          <text x="4" y="29" className="template-preview-label">a</text>
+          <path d={shallowBracePath(30, 3, 51, -1)} className="template-preview-line" />
+          <path d="M22 15 H68" className="template-preview-line" markerEnd={`url(#mini-arrow-${kind})`} />
+          <path d="M22 39 H68" className="template-preview-line" markerEnd={`url(#mini-arrow-${kind})`} />
+          <path d="M79 4 H68 V26 H79 M79 28 H68 V50 H79" className="template-preview-line template-preview-square" />
+          <text x="85" y="10" className="template-preview-label">b</text><text x="85" y="26" className="template-preview-label">c</text>
+          <text x="85" y="36" className="template-preview-label">d</text><text x="85" y="52" className="template-preview-label">e</text>
+        </>
+      ) : kind === "conjunction" ? (
+        <>
+          <text x="5" y="15" className="template-preview-label">b</text>
+          <text x="5" y="45" className="template-preview-label">c</text>
+          <path d="M18 13 L52 21 M18 43 L52 33" className="template-preview-line" />
+          <path d={shallowBracePath(50, 8, 46, 1)} className="template-preview-line" />
+          <path d="M68 27 H93" className="template-preview-line" markerEnd={`url(#mini-arrow-${kind})`} />
+          <path d="M108 8 H97 V46 H108" className="template-preview-line template-preview-square" />
+        </>
+      ) : kind === "disjunction" ? (
+        <>
+          <text x="5" y="15" className="template-preview-label">b</text>
+          <text x="5" y="45" className="template-preview-label">c</text>
+          <path d="M18 13 H39 V13 H55 M18 43 H43 V43 H55 M55 13 H62 V43 H55" className="template-preview-line template-preview-square" />
+          <path d="M62 28 H93" className="template-preview-line" markerEnd={`url(#mini-arrow-${kind})`} />
+          <path d="M108 8 H97 V46 H108" className="template-preview-line template-preview-square" />
+        </>
+      ) : kind === "recursive" ? (
+        <>
+          <text x="6" y="39" className="template-preview-label">a</text>
+          <path d="M22 34 H31 M22 17 H31 V34 H22" className="template-preview-line template-preview-square" />
+          <path d="M31 26 H60" className="template-preview-line" markerEnd={`url(#mini-arrow-${kind})`} />
+          <path d="M75 15 H64 V43 H75" className="template-preview-line template-preview-square" />
+          <text x="80" y="18" className="template-preview-label">go</text>
+          <text x="80" y="45" className="template-preview-label">other</text>
+          <path d="M98 15 C131 15 139 10 130 5 H46 C30 5 22 8 22 17" className="template-preview-line" />
+        </>
+      ) : (
+        <>
+          <text x="5" y="30" className="template-preview-label">a</text>
+          <path d="M25 27 H57" className="template-preview-line" markerEnd={`url(#mini-arrow-${kind})`} />
+          <path d="M73 8 H62 V46 H73" className="template-preview-line template-preview-square" />
+          <text x="82" y="18" className="template-preview-label">x</text>
+          <text x="82" y="43" className="template-preview-label">y</text>
+        </>
+      )}
+    </svg>
+  );
+}
+
+type Fanout = { origin: Point; ports: Map<string, Point> };
+
+function fanoutKey(anchor: AnchorRef) {
+  return `${anchor.systemId}:${anchor.key}`;
+}
+
+function buildFanouts(project: Project): Map<string, Fanout> {
+  const participation = new Map<string, { anchor: AnchorRef; relations: Relation[] }>();
+  project.relations.filter((relation) => relation.kind === "conjunction" || relation.kind === "disjunction").forEach((relation) => {
+    relation.sources.filter((anchor) => anchor.kind === "feature").forEach((anchor) => {
+      const key = fanoutKey(anchor);
+      const item = participation.get(key) ?? { anchor, relations: [] };
+      if (!item.relations.some((candidate) => candidate.id === relation.id)) item.relations.push(relation);
+      participation.set(key, item);
+    });
+  });
+  const result = new Map<string, Fanout>();
+  participation.forEach(({ anchor, relations }, key) => {
+    const origin = resolveAnchor(project, anchor);
+    if (!origin || relations.length < 2) return;
+    const ports = new Map<string, Point>();
+    relations.sort((a, b) => (resolveAnchor(project, a.target)?.y ?? 0) - (resolveAnchor(project, b.target)?.y ?? 0) || a.id.localeCompare(b.id))
+      .forEach((relation, index) => {
+        const y = origin.y + (index - (relations.length - 1) / 2) * 32;
+        ports.set(relation.id, { x: origin.x + (Math.abs(y - origin.y) < 0.5 ? 18 : 28), y });
+      });
+    result.set(key, { origin, ports });
+  });
+  return result;
+}
+
+function FanoutSvg({ fanout }: { fanout: Fanout }) {
+  const ports = [...fanout.ports.values()];
+  // Keep both outgoing lines on the inner, straight part of the brace,
+  // rather than attaching them to the ends of its top and bottom curves.
+  const top = Math.min(...ports.map((port) => port.y)) - 13;
+  const bottom = Math.max(...ports.map((port) => port.y)) + 13;
+  return <g className="relation-group">
+    <path d={`M ${fanout.origin.x} ${fanout.origin.y} H ${fanout.origin.x + 18}`} className="sn-line" />
+    <path d={shallowBracePath(fanout.origin.x + 36, top, bottom, -1)} className="sn-line sn-brace" />
+  </g>;
+}
+
+function angledPath(source: Point, destination: Point) {
+  const span = destination.x - source.x;
+  const bendX = source.x + span * 0.47;
+  const bendY = source.y + (destination.y - source.y) * 0.34;
+  return `M ${source.x} ${source.y} L ${bendX} ${bendY} L ${destination.x} ${destination.y}`;
+}
+
+function orthogonalPath(source: Point, destination: Point, index: number) {
+  if (Math.abs(source.y - destination.y) < 0.5) return `M ${source.x} ${source.y} H ${destination.x}`;
+  const midpoint = (source.x + destination.x) / 2;
+  const bendX = Math.abs(destination.x - source.x) > 48
+    ? midpoint + (index === 0 ? -7 : 7)
+    : midpoint;
+  return `M ${source.x} ${source.y} H ${bendX} V ${destination.y} H ${destination.x}`;
+}
+
+function disjunctionRouting(relation: Relation, sources: Point[], target: Point) {
+  if (relation.routing && relation.routing !== "auto") return relation.routing;
+  const verticalSpan = Math.max(...sources.map((point) => point.y)) - Math.min(...sources.map((point) => point.y));
+  const horizontalRoom = target.x - Math.max(...sources.map((point) => point.x));
+  const targetWithinSources = target.y >= Math.min(...sources.map((point) => point.y)) - 12
+    && target.y <= Math.max(...sources.map((point) => point.y)) + 12;
+  return sources.length >= 2 && verticalSpan >= 55 && horizontalRoom >= 110 && targetWithinSources
+    ? "trapezoid" : "orthogonal";
+}
+
+function isStandaloneRecursiveEntry(relation: Relation, project: Project) {
+  return relation.kind === "recursive" && relation.target.kind === "condition"
+    && relation.sources[0]?.systemId === relation.target.systemId
+    && !project.groups.some((group) => group.systemIds.includes(relation.target.systemId))
+    && !project.relations.some((other) => other.target.kind === "system" && other.target.systemId === relation.target.systemId);
+}
+
+function smoothRoute(points: Point[]) {
+  const steps = [`M ${points[0].x} ${points[0].y}`];
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const previous = points[Math.max(0, index - 1)];
+    const start = points[index];
+    const end = points[index + 1];
+    const next = points[Math.min(points.length - 1, index + 2)];
+    steps.push(`C ${start.x + (end.x - previous.x) / 6} ${start.y + (end.y - previous.y) / 6}, ${end.x - (next.x - start.x) / 6} ${end.y - (next.y - start.y) / 6}, ${end.x} ${end.y}`);
+  }
+  return steps.join(" ");
+}
+
+function RelationSvg({ relation, project, fanouts, selected, onSelect, onDragRoute }: {
+  relation: Relation; project: Project; fanouts: Map<string, Fanout>;
+  selected: boolean; onSelect: (id: string) => void;
+  onDragRoute: (event: ReactPointerEvent<SVGCircleElement>, relation: Relation, index: 0 | 1, points: [Point, Point]) => void;
+}) {
+  // Connection order is visual, independent of the order in which features were clicked.
+  const sources = relation.sources.map((anchor) => ({
+    origin: resolveAnchor(project, anchor),
+    port: fanouts.get(fanoutKey(anchor))?.ports.get(relation.id),
+  }))
+    .filter((item): item is { origin: Point; port: Point | undefined } => Boolean(item.origin))
+    .sort((a, b) => a.origin.y - b.origin.y || a.origin.x - b.origin.x)
+    .map((item) => item.port ?? item.origin);
+  const target = resolveAnchor(project, relation.target, relation.target.kind === "feature");
+  if (!sources.length || !target) return null;
+
+  if (relation.kind === "delicacy") {
+    return <path d={`M ${sources[0].x} ${sources[0].y} L ${target.x} ${target.y}`} className="sn-line sn-arrow relation-line" />;
+  }
+
+  if (relation.kind === "conjunction") {
+    const top = target.y - 34;
+    const bottom = target.y + 34;
+    const braceX = target.x - 74;
+    const tipX = braceX + 18;
+    return (
+      <g className="relation-group">
+        {sources.map((source, index) => {
+          const attachY = sources.length === 1 ? target.y : top + 12 + index * ((bottom - top - 24) / (sources.length - 1));
+          return <path key={index} d={`M ${source.x} ${source.y} L ${braceX + 7} ${attachY}`} className="sn-line" />;
+        })}
+        <path d={shallowBracePath(braceX, top, bottom, 1)} className="sn-line sn-brace" />
+        <path d={`M ${tipX} ${target.y} L ${target.x} ${target.y}`} className="sn-line sn-arrow" />
+      </g>
+    );
+  }
+
+  if (relation.kind === "disjunction") {
+    const route = disjunctionRouting(relation, sources, target);
+    const sourceRight = Math.max(...sources.map((point) => point.x));
+    const room = Math.max(36, target.x - sourceRight - 20);
+    const distance = Math.min(room, Math.max(36, relation.disjunctionShape?.distance ?? 62));
+    const opening = Math.max(24, Math.min(180, relation.disjunctionShape?.opening ?? 64));
+    const mergeX = target.x - distance;
+    const top = target.y - opening / 2;
+    const bottom = target.y + opening / 2;
+    // The first and last source attach to the bracket's two arms; intermediate
+    // sources attach to its vertical spine. The bracket and arrow never change
+    // when only the source-line routing mode changes.
+    return (
+      <g className="relation-group">
+        {sources.map((source, index) => {
+          const destination = sources.length === 1
+            ? { x: mergeX, y: target.y }
+            : { x: index === 0 || index === sources.length - 1 ? mergeX - 10 : mergeX, y: top + index * (bottom - top) / (sources.length - 1) };
+          const shape = route === "trapezoid" ? `M ${source.x} ${source.y} L ${destination.x} ${destination.y}`
+            : route === "angled" ? angledPath(source, destination)
+            : orthogonalPath(source, destination, index);
+          return <path key={index} d={shape} className="sn-line" />;
+        })}
+        <path d={`M ${mergeX - 10} ${top} H ${mergeX} V ${bottom} H ${mergeX - 10}`} className="sn-line sn-square-junction" />
+        <path d={`M ${mergeX} ${target.y} H ${target.x}`} className="sn-line sn-arrow" />
+      </g>
+    );
+  }
+
+  if (relation.kind === "conditional") {
+    return <path d={`M ${sources[0].x} ${sources[0].y} L ${target.x} ${target.y}`} className="sn-line sn-arrow conditional-relation" />;
+  }
+
+  if (relation.kind === "recursive") {
+    const ends = recursiveEndpoints(project, relation);
+    if (!ends) return null;
+    const waypoints = recursiveWaypoints(relation, ends.source, ends.target, ends.standalone);
+    const route = smoothRoute([ends.source, ...waypoints, ends.target]);
+    const routeStroke = <>
+      <path d={route} className="sn-line recursive-relation" />
+      <path d={route} className="sn-recursive-hit" onClick={(event) => { event.stopPropagation(); onSelect(relation.id); }} />
+      {selected && waypoints.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r="8"
+        className="sn-route-handle" data-route-handle="true"
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => onDragRoute(event, relation, index as 0 | 1, waypoints)} />)}
+    </>;
+    if (!ends.standalone) return <g className="relation-group recursive-relation">{routeStroke}</g>;
+    const system = project.systems.find((item) => item.id === relation.target.systemId);
+    if (!system) return null;
+    const centre = systemCentreY(system);
+    const joinX = system.position.x - 55;
+    const upper = centre - 17;
+    const lower = centre + 17;
+    return <g className="relation-group recursive-relation">
+      {routeStroke}
+      <path d={`M ${joinX - 10} ${upper} H ${joinX} V ${lower} H ${joinX - 10} M ${joinX - 15} ${lower} H ${joinX - 10}`} className="sn-line sn-square-junction" />
+      <path d={`M ${joinX} ${centre} H ${system.position.x}`} className="sn-line sn-arrow" />
+    </g>;
+  }
+  return null;
+}
+
+function RealizationRuleSvg({ rule, project, selected, onSelect }: { rule: RealizationRule; project: Project; selected: boolean; onSelect: () => void }) {
+  const sources = rule.sources.map((anchor) => resolveAnchor(project, anchor)).filter((point): point is Point => Boolean(point)).sort((a, b) => a.y - b.y);
+  if (sources.length < 2) return null;
+  const x = rule.position.x;
+  const y = rule.position.y;
+  const opening = rule.opening ?? 64;
+  const top = y - opening / 2;
+  const bottom = y + opening / 2;
+  const start = { x: x + 20 + (rule.statement.offset?.x ?? 0), y: y + (rule.statement.offset?.y ?? 0) };
+  const end = { x: start.x + (rule.statement.dx ?? 12), y: start.y + (rule.statement.dy ?? 12) };
+  return <g className={`sn-realization-rule ${selected ? "is-selected" : ""}`}>
+    {sources.map((source, index) => {
+      const attachY = top + 12 + index * ((opening - 24) / (sources.length - 1));
+      const destination = { x: x - 12, y: attachY };
+      const path = rule.logic === "all" || rule.routing === "angled"
+        ? `M ${source.x} ${source.y} L ${destination.x} ${destination.y}`
+        : orthogonalPath(source, destination, index);
+      return <path key={index} d={path} className="sn-line sn-rule-selectable" onClick={(event) => { event.stopPropagation(); onSelect(); }} />;
+    })}
+    {rule.logic === "all" ? <path d={shallowBracePath(x - 14, top, bottom, 1)} className="sn-line sn-brace sn-rule-selectable" onClick={(event) => { event.stopPropagation(); onSelect(); }} />
+      : <path d={`M ${x - 24} ${top} H ${x - 14} V ${bottom} H ${x - 24}`} className="sn-line sn-square-junction sn-rule-selectable" onClick={(event) => { event.stopPropagation(); onSelect(); }} />}
+    <path d={`M ${x + (rule.logic === "all" ? 4 : -14)} ${y} L ${start.x} ${start.y} L ${end.x} ${end.y}`} className="sn-line sn-realization-arrow sn-rule-selectable" markerEnd="url(#sn-realization-arrowhead)" onClick={(event) => { event.stopPropagation(); onSelect(); }} />
+    <path d={`M ${x + (rule.logic === "all" ? 4 : -14)} ${y} L ${start.x} ${start.y} L ${end.x} ${end.y}`} className="sn-rule-hit" onClick={(event) => { event.stopPropagation(); onSelect(); }} />
+    <text x={end.x + 3} y={end.y} dominantBaseline="text-after-edge" className="sn-realization-label" style={{ ...labelSvgStyle(project.typography, project.systems.find((system) => system.id === rule.sources[0]?.systemId)?.features.find((feature) => feature.id === rule.sources[0]?.key)?.textStyle), fill: rule.statement.color ?? "#111111" }} onClick={(event) => { event.stopPropagation(); onSelect(); }}>{rule.statement.operand}</text>
+    {selected && <circle cx={x} cy={y} r="5" className="sn-rule-selected-dot" />}
+  </g>;
+}
+
+function GroupSvg({ group, project, selected, tool, onSelect, onAnchorClick, onDragStart }: {
+  group: SimultaneityGroup; project: Project; selected: boolean; tool: ToolState | null;
+  onSelect: (id: string) => void; onAnchorClick: (anchor: AnchorRef) => void;
+  onDragStart: (event: ReactPointerEvent<SVGGElement>, group: SimultaneityGroup) => void;
+}) {
+  const systems = group.systemIds.map((id) => project.systems.find((system) => system.id === id)).filter((system): system is SystemNode => Boolean(system));
+  if (systems.length < 2) return null;
+  const x = Math.min(...systems.map((system) => system.position.x)) - 52;
+  const top = Math.min(...systems.map((system) => system.position.y)) - 8;
+  const bottom = Math.max(...systems.map((system) => system.position.y + nodeHeight(system))) + 8;
+  const middle = (top + bottom) / 2;
+  const offset = labelOffset(group.labelStyle);
+  const source = group.entrySource ? resolveAnchor(project, group.entrySource) : null;
+  const logicalEntry = !source && group.entryLogic && (group.entrySources?.length ?? 0) >= 2;
+  return (
+    <g className={`simultaneity-group ${selected ? "is-selected" : ""}`} data-group-node="true"
+      onPointerDown={(event) => onDragStart(event, group)}>
+      {source && <path d={`M ${source.x} ${source.y} H ${x - 34} V ${middle} H ${x - 18}`} className="sn-line" />}
+      <path d={shallowBracePath(x, top, bottom, -1)} className="sn-line sn-brace sn-group-selectable" onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />
+      <path d={shallowBracePath(x, top, bottom, -1)} className="sn-group-hit" onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />
+      {systems.map((system) => system.position.x - 60 > x - 8 && (
+        <path key={system.id} d={`M ${x - 8} ${systemCentreY(system)} H ${system.position.x - 60}`} className="sn-line" />
+      ))}
+      {logicalEntry && (() => {
+        const sources = group.entrySources!;
+        const bracketX = x - 72;
+        const entryTop = middle - (sources.length - 1) * 24 - (group.entryLogic === "conjunction" ? 13 : 0);
+        const entryBottom = middle + (sources.length - 1) * 24 + (group.entryLogic === "conjunction" ? 13 : 0);
+        return <g className="sn-logical-entry">
+          {sources.map((entry, index) => {
+            const point = resolveAnchor(project, { systemId: group.id, kind: "group-entry-feature", key: entry.id })!;
+            const attachX = bracketX + 7;
+            const attachY = entryTop + 13 + index * ((entryBottom - entryTop - 26) / (sources.length - 1));
+            return <g key={entry.id}>
+              {group.entryLogic === "disjunction" ? (entry.isJunction ? null :
+                <text x={point.x - 12} y={point.y} textAnchor="end" dominantBaseline="middle" className="sn-label sn-group-selectable"
+                  style={labelSvgStyle(project.typography)} onClick={(event) => { event.stopPropagation(); onSelect(group.id); }}>{entry.label || "feature"}</text>) : entry.isJunction ? <>
+                <path d={`M ${point.x - 20} ${point.y} H ${point.x}`} className="sn-line sn-junction-feature" />
+                <path d={`M ${point.x - 20} ${point.y} H ${point.x}`} className="sn-junction-hit" onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />
+              </> : <text x={point.x - 10} y={point.y} textAnchor="end" dominantBaseline="middle" className="sn-label sn-group-selectable"
+                style={labelSvgStyle(project.typography)} onClick={(event) => { event.stopPropagation(); onSelect(group.id); }}>{entry.label || "feature"}</text>}
+              {group.entryLogic === "conjunction" && <path d={`M ${point.x} ${point.y} L ${attachX} ${attachY}`} className="sn-line sn-group-selectable" onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />}
+              {tool?.kind === "recursive" && <circle cx={point.x} cy={point.y} r="7" className="sn-anchor" data-anchor="true" onClick={(event) => {
+                event.stopPropagation(); onAnchorClick({ systemId: group.id, kind: "group-entry-feature", key: entry.id });
+              }} />}
+            </g>;
+          })}
+          {group.entryLogic === "conjunction" ? <path d={shallowBracePath(bracketX, entryTop, entryBottom, 1)} className="sn-line sn-brace sn-group-selectable" onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />
+            : <path d={`M ${bracketX - 13} ${entryTop} H ${bracketX} V ${entryBottom} H ${bracketX - 13}${sources.slice(1, -1).map((_, index) => ` M ${bracketX - 13} ${entryTop + (index + 1) * 48} H ${bracketX}`).join("")}`} className="sn-line sn-square-junction sn-group-selectable" onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />}
+          <path d={`M ${group.entryLogic === "conjunction" ? bracketX + 18 : bracketX} ${middle} H ${x - 18}`} className="sn-line sn-group-selectable" onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />
+        </g>;
+      })()}
+      {!source && !logicalEntry && (group.entryIsJunction || !group.label.trim() ? <>
+        <path d={`M ${x - 46 + offset.x} ${middle + offset.y} H ${x - 18 + offset.x}`} className="sn-line sn-junction-feature" />
+        <path d={`M ${x - 46 + offset.x} ${middle + offset.y} H ${x - 18 + offset.x}`} className="sn-junction-hit" data-anchor="true" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />
+      </> : <text
+        x={x - 26 + offset.x}
+        y={middle + offset.y}
+        textAnchor="end"
+        dominantBaseline="middle"
+        className="sn-label sn-group-selectable"
+        style={labelSvgStyle(project.typography, group.labelStyle)}
+        onClick={(event) => { event.stopPropagation(); onSelect(group.id); }}
+      >
+        {group.label}
+      </text>)}
+      {group.showName && <text
+        x={x - 44}
+        y={middle - 10}
+        textAnchor="middle"
+        className="sn-system-name sn-group-selectable"
+        style={{ ...labelSvgStyle(project.typography), fontSize: Math.max(11, project.typography.fontSize - 5) }}
+        onClick={(event) => { event.stopPropagation(); onSelect(group.id); }}
+      >{group.name || "SYSTEM"}</text>}
+    </g>
+  );
+}
+
+type SystemDiagramProps = {
+  system: SystemNode;
+  typography: Typography;
+  selected: boolean;
+  selectedFeatureId: string | null;
+  selectedLabel: LabelRef | null;
+  hasIncoming: boolean;
+  hasRecursiveEntry: boolean;
+  simultaneousMember: boolean;
+  tool: ToolState | null;
+  sourceAnchors: AnchorRef[];
+  onSystemClick: (systemId: string) => void;
+  onSystemDragStart: (event: ReactPointerEvent<SVGGElement>, system: SystemNode) => void;
+  onFeatureClick: (systemId: string, featureId: string) => void;
+  onAnchorClick: (anchor: AnchorRef) => void;
+  onEntryTargetClick: (systemId: string) => void;
+  onLabelClick: (label: LabelRef) => void;
+  onLabelDragStart: (event: ReactPointerEvent<SVGTextElement>, label: LabelRef) => void;
+  onEditFeature: (systemId: string, featureId: string, label: string) => void;
+};
+
+function SystemDiagram({
+  system,
+  typography,
+  selected,
+  selectedFeatureId,
+  selectedLabel,
+  hasIncoming,
+  hasRecursiveEntry,
+  simultaneousMember,
+  tool,
+  sourceAnchors,
+  onSystemClick,
+  onSystemDragStart,
+  onFeatureClick,
+  onAnchorClick,
+  onEntryTargetClick,
+  onLabelClick,
+  onLabelDragStart,
+  onEditFeature,
+}: SystemDiagramProps) {
+  const x = system.position.x;
+  const y = system.position.y;
+  const height = nodeHeight(system);
+  const centreY = systemCentreY(system);
+  const showOwnEntry = !hasIncoming;
+  const logicalEntry = showOwnEntry && !simultaneousMember && system.entryLogic && (system.entrySources?.length ?? 0) >= 2;
+  const showEntryLabel = showOwnEntry && !simultaneousMember && !logicalEntry;
+  const entryY = centreY + (hasRecursiveEntry ? 17 : 0);
+  const showEntryTarget = tool && ["delicacy", "conjunction", "disjunction"].includes(tool.kind)
+    && (tool.kind === "delicacy" ? tool.anchors.length === 1 : tool.anchors.length >= 2);
+  const nameOffset = labelOffset(system.nameTextStyle);
+  const entryOffset = labelOffset(system.entryTextStyle);
+  const entryLabelRef: LabelRef = { systemId: system.id, kind: "entry", key: "entry" };
+  const nameLabelRef: LabelRef = { systemId: system.id, kind: "name", key: "name" };
+  const entrySelected = selectedLabel?.systemId === system.id && selectedLabel.kind === "entry";
+  const nameSelected = selectedLabel?.systemId === system.id && selectedLabel.kind === "name";
+
+  return (
+    <g
+      className={`sn-system ${selected ? "is-selected" : ""}`}
+      data-system-node="true"
+      data-system-id={system.id}
+      onPointerDown={(event) => onSystemDragStart(event, system)}
+      onClick={(event) => {
+        event.stopPropagation();
+        onSystemClick(system.id);
+      }}
+    >
+      <rect x={x - 18} y={y - 24} width="190" height={height + 48} rx="8" className="sn-system-hit" />
+      {selected && <rect x={x - 22} y={y - 28} width="198" height={height + 56} rx="8" className="sn-system-selection" />}
+
+      {system.showName && (
+        <>
+          {nameSelected && <rect x={x - 34 - Math.max(34, system.name.length * 4) + nameOffset.x} y={centreY - 27 + nameOffset.y} width={Math.max(68, system.name.length * 8)} height="22" rx="3" className="sn-text-selection" />}
+          <text
+            x={x - 34 + nameOffset.x}
+            y={centreY - 10 + nameOffset.y}
+            textAnchor="middle"
+            className="sn-system-name sn-movable-label"
+            style={{ ...labelSvgStyle(typography, system.nameTextStyle), fontSize: system.nameTextStyle?.fontSize ?? Math.max(11, typography.fontSize - 5) }}
+            data-text-label="true"
+            onClick={(event) => {
+              event.stopPropagation();
+              onLabelClick(nameLabelRef);
+            }}
+            onPointerDown={(event) => onLabelDragStart(event, nameLabelRef)}
+          >
+            {system.name || "SYSTEM"}
+          </text>
+        </>
+      )}
+
+      {logicalEntry && (() => {
+        const sources = system.entrySources!;
+        const top = centreY - (sources.length - 1) * 24 - (system.entryLogic === "conjunction" ? 13 : 0);
+        const bottom = centreY + (sources.length - 1) * 24 + (system.entryLogic === "conjunction" ? 13 : 0);
+        const bracketX = x - 72;
+        return <g className="sn-logical-entry">
+          {sources.map((source, index) => {
+            const point = entrySourcePoint(system, source.id, typography)!;
+            const selectedSource = sourceAnchors.some((anchor) => anchor.systemId === system.id && anchor.kind === "entry-feature" && anchor.key === source.id);
+            const endX = bracketX + 7;
+            const endY = top + 13 + index * ((bottom - top - 26) / (sources.length - 1));
+            return <g key={source.id}>
+              {system.entryLogic === "disjunction" ? (source.isJunction ? null :
+                <text x={point.x - 12} y={point.y} textAnchor="end" dominantBaseline="middle" className="sn-label" style={labelSvgStyle(typography)} onClick={(event) => { event.stopPropagation(); onSystemClick(system.id); }}>{source.label || "feature"}</text>) : source.isJunction ? <>
+                <path d={`M ${point.x - 20} ${point.y} H ${point.x}`} className="sn-line sn-junction-feature" />
+                <path d={`M ${point.x - 20} ${point.y} H ${point.x}`} className="sn-junction-hit" onClick={(event) => { event.stopPropagation(); onSystemClick(system.id); }} />
+              </> :
+                <text x={point.x - 10} y={point.y} textAnchor="end" dominantBaseline="middle" className="sn-label" style={labelSvgStyle(typography)} onClick={(event) => { event.stopPropagation(); onSystemClick(system.id); }}>{source.label || "feature"}</text>}
+              {system.entryLogic === "conjunction" && <path d={`M ${point.x} ${point.y} L ${endX} ${endY}`} className="sn-line" onClick={(event) => { event.stopPropagation(); onSystemClick(system.id); }} />}
+              {tool && <circle cx={point.x} cy={point.y} r="7" className={`sn-anchor ${selectedSource ? "is-source" : ""}`} data-anchor="true"
+                onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
+                onClick={(event) => { event.stopPropagation(); onAnchorClick({ systemId: system.id, kind: "entry-feature", key: source.id }); }} />}
+            </g>;
+          })}
+          {system.entryLogic === "conjunction"
+            ? <path d={shallowBracePath(bracketX, top, bottom, 1)} className="sn-line sn-brace" />
+            : <path d={`M ${bracketX - 13} ${top} H ${bracketX} V ${bottom} H ${bracketX - 13}${sources.slice(1, -1).map((_, index) => ` M ${bracketX - 13} ${top + (index + 1) * 48} H ${bracketX}`).join("")}`} className="sn-line sn-square-junction" />}
+          <path d={`M ${system.entryLogic === "conjunction" ? bracketX + 18 : bracketX} ${centreY} H ${x}`} className="sn-line sn-arrow sn-entry-arrow" />
+        </g>;
+      })()}
+      {showEntryLabel && (
+        <>
+          {entrySelected && <rect x={x - 118 + entryOffset.x} y={entryY - 14 + entryOffset.y} width="60" height="28" rx="3" className="sn-text-selection" />}
+          {(system.entryIsJunction || !system.entryLabel.trim()) ? <>
+            <path d={`M ${x - 100 + entryOffset.x} ${entryY + entryOffset.y} H ${x - 65 + entryOffset.x}`} className="sn-line sn-junction-feature" />
+            <path d={`M ${x - 100 + entryOffset.x} ${entryY + entryOffset.y} H ${x - 65 + entryOffset.x}`} className="sn-junction-hit" data-anchor="true" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => {
+              event.stopPropagation();
+              if (tool?.kind === "recursive") onAnchorClick({ systemId: system.id, kind: "condition", key: "entry" });
+              else onLabelClick(entryLabelRef);
+            }} />
+          </> : <text
+            x={x - 80 + entryOffset.x}
+            y={entryY + entryOffset.y}
+            textAnchor="end"
+            dominantBaseline="middle"
+            className="sn-label sn-movable-label"
+            style={labelSvgStyle(typography, system.entryTextStyle)}
+            data-text-label="true"
+            onClick={(event) => {
+              event.stopPropagation();
+              if (tool?.kind === "recursive") onAnchorClick({ systemId: system.id, kind: "condition", key: "entry" });
+              else onLabelClick(entryLabelRef);
+            }}
+            onPointerDown={(event) => onLabelDragStart(event, entryLabelRef)}
+          >
+            {system.entryLabel}
+          </text>}
+        </>
+      )}
+
+      {showOwnEntry && !hasRecursiveEntry && !logicalEntry && <path d={`M ${simultaneousMember ? x - 60 : x - 65} ${centreY} H ${x + (system.kind === "slanted" ? 21 : system.kind === "simul-delicacy" ? -21 : 0)}`} className="sn-line sn-arrow sn-entry-arrow" />}
+      {system.features.length === 1 ? (
+        <path d={`M ${x} ${centreY} H ${x + 15}`} className="sn-line sn-junction-feature" />
+      ) : system.kind === "slanted" ? (
+        <path d={`M ${x + 42} ${y} L ${x} ${y + height}`} className="sn-line sn-slanted-branch" />
+      ) : <>
+        {system.kind === "simul-delicacy" && <path d={shallowBracePath(x - 3, y - 18, y + height + 18, -1)} className="sn-line sn-brace" />}
+        <path d={squareBracketPath(x, y, y + height)} className="sn-line sn-square-bracket" />
+      </>}
+      {system.kind !== "slanted" && system.features.slice(1, -1).map((feature) => (
+        <path key={`arm-${feature.id}`} d={`M ${x} ${featureY(system, feature.id)} H ${x + 13}`} className="sn-line sn-square-bracket" />
+      ))}
+
+      {system.features.map((feature) => {
+        const point = featureLabelPoint(system, feature, typography);
+        const output = featureOutputPoint(system, feature, typography);
+        const selectedFeature = selected && selectedFeatureId === feature.id;
+        const labelSelected = selectedLabel?.systemId === system.id && selectedLabel.kind === "feature" && selectedLabel.key === feature.id;
+        const sourceSelected = sourceAnchors.some((anchor) => anchor.systemId === system.id && anchor.kind === "feature" && anchor.key === feature.id);
+        const label: LabelRef = { systemId: system.id, kind: "feature", key: feature.id };
+        const showAnchor = tool?.kind !== "simultaneity" && (Boolean(tool) || selectedFeature);
+        return (
+          <g key={feature.id} className="sn-feature">
+            {system.kind === "slanted" && system.features.length > 1 && <path d={`M ${point.x - 24 - labelOffset(feature.textStyle).x} ${featureY(system, feature.id)} H ${point.x - 11 - labelOffset(feature.textStyle).x}`} className="sn-line sn-slanted-arm" />}
+            {(selectedFeature || labelSelected) && <rect x={point.x - 5} y={point.y - 15} width={feature.isJunction ? 24 : 126} height="30" rx="3" className={labelSelected ? "sn-text-selection" : "sn-feature-selection"} />}
+            {feature.isJunction ? <>
+              <path d={`M ${featureInputPoint(system, feature).x} ${featureY(system, feature.id)} H ${output.x}`} className="sn-line sn-junction-feature" />
+              <path d={`M ${featureInputPoint(system, feature).x} ${featureY(system, feature.id)} H ${output.x}`} className="sn-junction-hit" data-anchor="true"
+                onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onFeatureClick(system.id, feature.id); }} />
+            </> : <text
+              x={point.x}
+              y={point.y}
+              dominantBaseline="middle"
+              className="sn-label sn-movable-label"
+              style={labelSvgStyle(typography, feature.textStyle)}
+              data-text-label="true"
+              onClick={(event) => {
+                event.stopPropagation();
+                onFeatureClick(system.id, feature.id);
+              }}
+              onDoubleClick={(event) => {
+                event.stopPropagation();
+                const next = window.prompt("Edit feature label", feature.label);
+                if (next !== null) onEditFeature(system.id, feature.id, next);
+              }}
+              onPointerDown={(event) => onLabelDragStart(event, label)}
+            >
+              {feature.label || "feature"}{feature.superscript && <tspan baselineShift="super" fontSize="65%">{feature.superscript}</tspan>}
+            </text>}
+            {feature.realizations.map((statement, index) => {
+              const geometry = realizationGeometry(system, feature, statement, index, typography);
+              return <g key={statement.id}>
+                <path d={`M ${geometry.start.x} ${geometry.start.y} L ${geometry.end.x} ${geometry.end.y}`} className="sn-line sn-realization-arrow" markerEnd="url(#sn-realization-arrowhead)" />
+                <text x={geometry.text.x} y={geometry.text.y} dominantBaseline="text-after-edge" className="sn-realization-label" data-text-label="true" style={{ ...labelSvgStyle(typography, feature.textStyle), fill: statement.color ?? "#111111" }} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onFeatureClick(system.id, feature.id); }}>{statement.operand}</text>
+              </g>;
+            })}
+            {showAnchor && (
+              <circle
+                cx={output.x}
+                cy={output.y}
+                r="6"
+                className={`sn-anchor ${sourceSelected ? "is-source" : ""}`}
+                data-anchor="true"
+                onPointerDown={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onAnchorClick({ systemId: system.id, kind: "feature", key: feature.id });
+                }}
+              />
+            )}
+          </g>
+        );
+      })}
+
+      {tool?.kind === "recursive" && showEntryLabel && (
+        <circle
+          cx={conditionPoint(system).x - 12}
+          cy={conditionPoint(system).y}
+          r="6"
+          className={`sn-anchor ${sourceAnchors.some((anchor) => anchor.systemId === system.id && anchor.kind === "condition") ? "is-source" : ""}`}
+          data-anchor="true"
+          onPointerDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+            onAnchorClick({ systemId: system.id, kind: "condition", key: "entry" });
+          }}
+        />
+      )}
+
+      {showEntryTarget && (
+        <circle
+          cx={x + (system.kind === "slanted" ? 21 : system.kind === "simul-delicacy" ? -21 : 0)}
+          cy={centreY}
+          r="7"
+          className="sn-entry-target"
+          data-anchor="true"
+          onPointerDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+            onEntryTargetClick(system.id);
+          }}
+        />
+      )}
+    </g>
+  );
+}
+
+function ToolButton({ label, children, ...props }: { label: string; children: React.ReactNode } & React.ComponentProps<typeof Button>) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={label} {...props}>{children}</Button></TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={8}>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+export function SystemNetworkEditorV4() {
+  const [project, setProject] = useState<Project>(() => cloneProject(DEFAULT_PROJECT));
+  const [history, setHistory] = useState<Project[]>([]);
+  const [future, setFuture] = useState<Project[]>([]);
+  const [selectedSystemId, setSelectedSystemId] = useState<string | null>("welcome-system");
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [selectionBox, setSelectionBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+  const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
+  const [ruleSources, setRuleSources] = useState<AnchorRef[]>([]);
+  const [ruleLogic, setRuleLogic] = useState<"all" | "any">("all");
+  const [ruleFeatures, setRuleFeatures] = useState("x, y");
+  const [spacingDraft, setSpacingDraft] = useState("52");
+  const [selectedLabel, setSelectedLabel] = useState<LabelRef | null>(null);
+  const [selectedRelationId, setSelectedRelationId] = useState<string | null>(null);
+  const [selectedRealizationRuleId, setSelectedRealizationRuleId] = useState<string | null>(null);
+  const [realizationSources, setRealizationSources] = useState<AnchorRef[]>([]);
+  const [realizationLogic, setRealizationLogic] = useState<"all" | "any">("all");
+  const [realizationOperand, setRealizationOperand] = useState("");
+  const [tool, setTool] = useState<ToolState | null>(null);
+  const [status, setStatus] = useState("Ready");
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [leftMode, setLeftMode] = useState<"conventions" | "build">("conventions");
+  const [rightCollapsed, setRightCollapsed] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
+
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const projectRef = useRef(project);
+  const viewRef = useRef(project.view);
+  const suppressCanvasClickRef = useRef(false);
+
+  const selectedSystem = useMemo(
+    () => project.systems.find((system) => system.id === selectedSystemId) ?? null,
+    [project.systems, selectedSystemId],
+  );
+  const selectedGroup = useMemo(() => project.groups.find((group) => group.id === selectedGroupId) ?? null, [project.groups, selectedGroupId]);
+  const selectedRelation = useMemo(() => project.relations.find((relation) => relation.id === selectedRelationId) ?? null, [project.relations, selectedRelationId]);
+  const selectedRealizationRule = useMemo(() => (project.realizationRules ?? []).find((rule) => rule.id === selectedRealizationRuleId) ?? null, [project.realizationRules, selectedRealizationRuleId]);
+  useEffect(() => {
+    setSpacingDraft(String(selectedSystem?.featureSpacing ?? 52));
+  }, [selectedSystemId, selectedSystem?.featureSpacing]);
+  const selectedFeature = useMemo(
+    () => selectedSystem?.features.find((feature) => feature.id === selectedFeatureId) ?? null,
+    [selectedFeatureId, selectedSystem],
+  );
+  const selectedLabelStyle = useMemo(() => {
+    if (!selectedSystem || !selectedLabel || selectedLabel.systemId !== selectedSystem.id) return null;
+    return getLabelStyle(selectedSystem, selectedLabel) ?? {};
+  }, [selectedLabel, selectedSystem]);
+  const incomingSystemIds = useMemo(() => new Set(
+    project.relations.filter((relation) => relation.target.kind === "system").map((relation) => relation.target.systemId),
+  ), [project.relations]);
+  const groupedSystemIds = useMemo(() => new Set(project.groups.flatMap((group) => group.systemIds)), [project.groups]);
+  const recursiveEntrySystemIds = useMemo(() => new Set(project.relations.filter((relation) => isStandaloneRecursiveEntry(relation, project)).map((relation) => relation.target.systemId)), [project]);
+  const fanouts = useMemo(() => buildFanouts(project), [project]);
+
+  const announce = useCallback((message: string) => {
+    setStatus(message);
+    window.setTimeout(() => setStatus("Ready"), 2400);
+  }, []);
+
+  const commit = useCallback((mutator: (draft: Project) => void) => {
+    const before = cloneProject(projectRef.current);
+    const next = cloneProject(before);
+    mutator(next);
+    next.modified = new Date().toISOString();
+    projectRef.current = next;
+    setProject(next);
+    setHistory((items) => [...items, before].slice(-100));
+    setFuture([]);
+  }, []);
+
+  const updateLive = useCallback((mutator: (draft: Project) => void) => {
+    const next = cloneProject(projectRef.current);
+    mutator(next);
+    projectRef.current = next;
+    setProject(next);
+  }, []);
+
+  useEffect(() => {
+    projectRef.current = project;
+    viewRef.current = project.view;
+  }, [project]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const saved = window.localStorage.getItem(STORAGE_KEY);
+        const legacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+        const restored = saved
+          ? normalizeProject(JSON.parse(saved))
+          : legacy
+            ? migrateLegacyProject(JSON.parse(legacy))
+            : cloneProject(DEFAULT_PROJECT);
+        projectRef.current = restored;
+        setProject(restored);
+        setSelectedSystemId(restored.systems[0]?.id ?? null);
+      } catch {
+        setStatus("The saved project could not be opened");
+      }
+      setHydrated(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const timer = window.setTimeout(() => {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(project));
+      } catch {
+        setStatus("Browser storage is unavailable");
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [hydrated, project]);
+
+  const undo = useCallback(() => {
+    setHistory((items) => {
+      if (!items.length) return items;
+      const previous = cloneProject(items[items.length - 1]);
+      setFuture((futureItems) => [cloneProject(projectRef.current), ...futureItems].slice(0, 100));
+      projectRef.current = previous;
+      setProject(previous);
+      setSelectedFeatureId(null);
+      setSelectedLabel(null);
+      return items.slice(0, -1);
+    });
+  }, []);
+
+  const redo = useCallback(() => {
+    setFuture((items) => {
+      if (!items.length) return items;
+      const next = cloneProject(items[0]);
+      setHistory((historyItems) => [...historyItems, cloneProject(projectRef.current)].slice(-100));
+      projectRef.current = next;
+      setProject(next);
+      setSelectedFeatureId(null);
+      setSelectedLabel(null);
+      return items.slice(1);
+    });
+  }, []);
+
+  const eventToWorld = useCallback((clientX: number, clientY: number) => {
+    const rectangle = svgRef.current?.getBoundingClientRect();
+    const view = viewRef.current;
+    if (!rectangle) return { x: 0, y: 0 };
+    return {
+      x: (clientX - rectangle.left - view.offset.x) / view.zoom,
+      y: (clientY - rectangle.top - view.offset.y) / view.zoom,
+    };
+  }, []);
+
+  const addSystem = useCallback((position?: Point, kind: SystemNode["kind"] = "delicacy") => {
+    const index = projectRef.current.systems.length;
+    const labels = kind === "slanted" ? ["high", "median", "low"] : kind === "simul-delicacy" ? ["a", "b"] : ["x", "y"];
+    const system = makeSystem(position ?? { x: 300 + (index % 3) * 340, y: 120 + Math.floor(index / 3) * 220 }, labels, kind);
+    commit((draft) => draft.systems.push(system));
+    setSelectedSystemId(system.id);
+    setSelectedGroupId(null);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+    setTool(null);
+    announce(`${kind === "simul-delicacy" ? "Combined selection" : kind === "slanted" ? "Slanted" : "Delicacy"} system added`);
+  }, [announce, commit]);
+
+  const addSimultaneousSystem = useCallback(() => {
+    const index = projectRef.current.systems.length;
+    const x = 330 + (index % 3) * 340;
+    const y = 135 + Math.floor(index / 3) * 300;
+    const upper = makeSystem({ x, y }, ["b", "c"]);
+    const lower = makeSystem({ x, y: y + 205 }, ["d", "e"]);
+    const group: SimultaneityGroup = { id: makeId("group"), label: "a", systemIds: [upper.id, lower.id], labelStyle: {} };
+    commit((draft) => { draft.systems.push(upper, lower); draft.groups.push(group); });
+    setSelectedSystemId(null);
+    setSelectedGroupId(group.id);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+    setTool(null);
+    announce("Simultaneous system added");
+  }, [announce, commit]);
+
+  const addSystemToGroup = useCallback((groupId: string) => {
+    const group = projectRef.current.groups.find((item) => item.id === groupId);
+    if (!group) return;
+    const members = group.systemIds.map((id) => projectRef.current.systems.find((item) => item.id === id))
+      .filter((item): item is SystemNode => Boolean(item));
+    if (!members.length) return;
+    const x = Math.min(...members.map((item) => item.position.x));
+    const y = Math.max(...members.map((item) => item.position.y + nodeHeight(item))) + 100;
+    const system = makeSystem({ x, y }, ["x", "y"]);
+    commit((draft) => {
+      draft.systems.push(system);
+      draft.groups.find((item) => item.id === groupId)?.systemIds.push(system.id);
+    });
+    setSelectedSystemId(system.id);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+    announce("System added to simultaneous group");
+  }, [announce, commit]);
+
+  const finishGrouping = useCallback(() => {
+    if (!tool || tool.kind !== "simultaneity") return;
+    if (tool.systemIds.length < (tool.groupId ? 1 : 2)) return;
+    const currentGroup = tool.groupId && projectRef.current.groups.find((item) => item.id === tool.groupId);
+    if (tool.groupId && !currentGroup) return announce("Group no longer exists");
+    const chosen = [...tool.systemIds];
+    commit((draft) => {
+      if (tool.groupId) {
+        const group = draft.groups.find((item) => item.id === tool.groupId);
+        if (group) group.systemIds.push(...chosen);
+      } else {
+        draft.groups.push({ id: makeId("group"), label: "a", systemIds: chosen, labelStyle: {} });
+      }
+    });
+    setSelectedSystemId(chosen[0]);
+    setTool(null);
+    announce(tool.groupId ? "Systems added to simultaneous group" : "Simultaneous systems grouped");
+  }, [announce, commit, tool]);
+
+  const removeSystem = useCallback((systemId: string) => {
+    commit((draft) => {
+      draft.systems = draft.systems.filter((system) => system.id !== systemId);
+      draft.relations = draft.relations.filter((relation) => !relationTouchesSystem(relation, systemId));
+      draft.realizationRules = (draft.realizationRules ?? []).filter((rule) => !rule.sources.some((source) => source.systemId === systemId));
+      draft.groups = draft.groups
+        .map((group) => ({ ...group, systemIds: group.systemIds.filter((id) => id !== systemId) }))
+        .filter((group) => group.systemIds.length >= 2);
+    });
+    setSelectedSystemId(null);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+    announce("System deleted");
+  }, [announce, commit]);
+
+  const duplicateSystem = useCallback((systemId: string) => {
+    const source = projectRef.current.systems.find((system) => system.id === systemId);
+    if (!source) return;
+    const copy: SystemNode = JSON.parse(JSON.stringify(source));
+    copy.id = makeId("system");
+    copy.name = `${source.name} COPY`;
+    copy.position = { x: source.position.x + 42, y: source.position.y + 42 };
+    copy.features = copy.features.map((feature) => ({
+      ...feature,
+      id: makeId("feature"),
+      realizations: feature.realizations.map((statement) => ({ ...statement, id: makeId("realization") })),
+    }));
+    commit((draft) => draft.systems.push(copy));
+    setSelectedSystemId(copy.id);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+    announce("System duplicated");
+  }, [announce, commit]);
+
+  const updateSystem = useCallback((systemId: string, updater: (system: SystemNode) => void) => {
+    commit((draft) => {
+      const system = draft.systems.find((item) => item.id === systemId);
+      if (system) updater(system);
+    });
+  }, [commit]);
+
+  const updateSelectedRealization = useCallback((statementId: string, updater: (statement: Realization) => void) => {
+    if (!selectedSystem || !selectedFeature) return;
+    updateSystem(selectedSystem.id, (system) => {
+      const statement = system.features.find((feature) => feature.id === selectedFeature.id)?.realizations.find((item) => item.id === statementId);
+      if (statement) updater(statement);
+    });
+  }, [selectedSystem, selectedFeature, updateSystem]);
+
+  const updateRealizationRule = useCallback((updater: (rule: RealizationRule) => void) => {
+    if (!selectedRealizationRuleId) return;
+    commit((draft) => {
+      const rule = draft.realizationRules.find((item) => item.id === selectedRealizationRuleId);
+      if (rule) updater(rule);
+    });
+  }, [commit, selectedRealizationRuleId]);
+
+  const createRealizationRule = useCallback(() => {
+    if (realizationSources.length < 2 || !realizationOperand.trim()) return;
+    const points = realizationSources.map((anchor) => resolveAnchor(projectRef.current, anchor));
+    if (points.some((point) => !point)) return announce("A selected feature is no longer available");
+    const valid = points as Point[];
+    const rule: RealizationRule = {
+      id: makeId("realization-rule"), sources: [...realizationSources], logic: realizationLogic,
+      position: { x: Math.max(...valid.map((point) => point.x)) + 95, y: valid.reduce((sum, point) => sum + point.y, 0) / valid.length },
+      statement: { id: makeId("realization"), operator: "+", operand: realizationOperand.trim() },
+    };
+    commit((draft) => { draft.realizationRules ??= []; draft.realizationRules.push(rule); });
+    setSelectedRealizationRuleId(rule.id);
+    setSelectedSystemId(null);
+    setSelectedFeatureId(null);
+    setRealizationSources([]);
+    setRealizationOperand("");
+    announce("Shared realisation created");
+  }, [announce, commit, realizationSources, realizationLogic, realizationOperand]);
+
+  const updateSelectedLabelStyle = useCallback((updater: (style: LabelStyle) => void) => {
+    if (!selectedLabel) return;
+    commit((draft) => {
+      const system = draft.systems.find((item) => item.id === selectedLabel.systemId);
+      if (system) updater(ensureLabelStyle(system, selectedLabel));
+    });
+  }, [commit, selectedLabel]);
+
+  const createRelation = useCallback((kind: RelationKind, sources: AnchorRef[], target: AnchorRef) => {
+    const relation: Relation = { id: makeId("relation"), kind, sources, target };
+    commit((draft) => draft.relations.push(relation));
+    setTool(null);
+    announce(`${relationLabel(kind)} created`);
+  }, [announce, commit]);
+
+  const toggleRuleSource = useCallback((anchor: AnchorRef) => {
+    setRuleSources((current) => current.some((item) => item.systemId === anchor.systemId && item.key === anchor.key)
+      ? current.filter((item) => item.systemId !== anchor.systemId || item.key !== anchor.key)
+      : [...current, anchor]);
+  }, []);
+
+  const createRuleSystem = useCallback(() => {
+    if (!ruleSources.length) return announce("Select at least one source feature");
+    const labels = ruleFeatures.split(/[,，\n]/).map((label) => label.trim()).filter(Boolean);
+    if (labels.length < 2) return announce("Enter at least two target features");
+    const current = projectRef.current;
+    const points = ruleSources.map((anchor) => resolveAnchor(current, anchor)).filter((point): point is Point => Boolean(point));
+    if (points.length !== ruleSources.length) return announce("A source feature is no longer available");
+    const system = makeSystem({ x: Math.max(...points.map((point) => point.x)) + 185, y: points.reduce((sum, point) => sum + point.y, 0) / points.length - 50 }, labels);
+    const names = ruleSources.map((anchor) => current.systems.find((item) => item.id === anchor.systemId)?.features.find((item) => item.id === anchor.key)?.label ?? "feature");
+    system.entryLabel = names.join(ruleLogic === "all" ? " & " : " / ");
+    const relation: Relation = {
+      id: makeId("relation"),
+      kind: ruleSources.length === 1 ? "delicacy" : ruleLogic === "all" ? "conjunction" : "disjunction",
+      sources: [...ruleSources],
+      target: { systemId: system.id, kind: "system", key: "entry" },
+    };
+    commit((draft) => { draft.systems.push(system); draft.relations.push(relation); });
+    setSelectedSystemId(system.id);
+    setSelectedFeatureId(null);
+    setRuleSources([]);
+    announce("Entry rule and next system created");
+  }, [announce, commit, ruleFeatures, ruleLogic, ruleSources]);
+
+  const createSimultaneousRule = useCallback(() => {
+    if (ruleSources.length !== 1) return announce("Select exactly one feature for a simultaneous system");
+    const source = resolveAnchor(projectRef.current, ruleSources[0]);
+    if (!source) return;
+    const upper = makeSystem({ x: source.x + 185, y: source.y - 155 }, ["x", "y"]);
+    const lower = makeSystem({ x: source.x + 185, y: source.y + 55 }, ["m", "n"]);
+    const group: SimultaneityGroup = { id: makeId("group"), label: "", systemIds: [upper.id, lower.id], entrySource: ruleSources[0], labelStyle: {} };
+    commit((draft) => { draft.systems.push(upper, lower); draft.groups.push(group); });
+    setRuleSources([]);
+    setSelectedSystemId(upper.id);
+    announce("Simultaneous system created from selected feature");
+  }, [announce, commit, ruleSources]);
+
+  const handleAnchorClick = useCallback((anchor: AnchorRef) => {
+    if (!tool) return;
+    if (tool.kind === "simultaneity") return;
+    if (tool.kind === "recursive") {
+      if (!tool.anchors.length) {
+        setTool({ ...tool, anchors: [anchor] });
+        return announce("Now choose the re-entry target");
+      }
+      if (tool.anchors[0].systemId === anchor.systemId && tool.anchors[0].kind === anchor.kind && tool.anchors[0].key === anchor.key) return;
+      createRelation("recursive", [tool.anchors[0]], anchor);
+      return;
+    }
+    if (anchor.kind !== "feature") return announce("Choose a feature as the source");
+    const exists = tool.anchors.some((item) => item.systemId === anchor.systemId && item.key === anchor.key);
+    if (exists) return;
+    const maximum = tool.kind === "delicacy" ? 1 : 2;
+    if (tool.anchors.length >= maximum) return announce("Now choose the target system bracket");
+    const anchors = [...tool.anchors, anchor];
+    setTool({ ...tool, anchors });
+    announce(anchors.length >= maximum ? "Now choose the target system bracket" : "Choose one more source feature");
+  }, [announce, createRelation, tool]);
+
+  const handleEntryTargetClick = useCallback((systemId: string) => {
+    if (!tool || !["delicacy", "conjunction", "disjunction"].includes(tool.kind)) return;
+    const required = tool.kind === "delicacy" ? 1 : 2;
+    if (tool.anchors.length < required) return;
+    if (tool.anchors.some((anchor) => anchor.systemId === systemId)) return announce("Choose a different target system");
+    createRelation(tool.kind as RelationKind, tool.anchors, { systemId, kind: "system", key: "entry" });
+  }, [announce, createRelation, tool]);
+
+  const handleSystemClick = useCallback((systemId: string) => {
+    if (tool?.kind === "simultaneity") {
+      if (tool.systemIds.includes(systemId)) {
+        setTool({ ...tool, systemIds: tool.systemIds.filter((id) => id !== systemId) });
+        return;
+      }
+      if (projectRef.current.groups.some((group) => group.systemIds.includes(systemId))) {
+        announce("This system already belongs to a simultaneous group");
+        return;
+      }
+      setTool({ ...tool, systemIds: [...tool.systemIds, systemId] });
+      return;
+    }
+    if (selectedGroupId && projectRef.current.groups.some((group) => group.id === selectedGroupId && group.systemIds.includes(systemId))) return;
+    setSelectedSystemId(systemId);
+    setSelectedGroupId(null);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+    setSelectedRelationId(null);
+    setSelectedRealizationRuleId(null);
+  }, [announce, selectedGroupId, tool]);
+
+  const startGroupDrag = useCallback((event: ReactPointerEvent<SVGGElement>, group: SimultaneityGroup) => {
+    if (event.button !== 0 || tool || (event.target as Element).closest("[data-anchor]")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setSelectedGroupId(group.id);
+    setSelectedSystemId(null);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+    setSelectedRelationId(null);
+    setSelectedRealizationRuleId(null);
+    const before = cloneProject(projectRef.current);
+    const members = new Set(group.systemIds);
+    const origins = new Map(before.systems.filter((item) => members.has(item.id)).map((item) => [item.id, { ...item.position }]));
+    const start = { x: event.clientX, y: event.clientY };
+    let moved = false;
+    const onMove = (moveEvent: PointerEvent) => {
+      if (Math.hypot(moveEvent.clientX - start.x, moveEvent.clientY - start.y) < 3 && !moved) return;
+      moved = true;
+      const zoom = viewRef.current.zoom;
+      updateLive((draft) => {
+        draft.systems.forEach((item) => {
+          const origin = origins.get(item.id);
+          if (origin) item.position = { x: origin.x + (moveEvent.clientX - start.x) / zoom, y: origin.y + (moveEvent.clientY - start.y) / zoom };
+        });
+      });
+    };
+    const onUp = () => {
+      if (moved) {
+        const after = cloneProject(projectRef.current);
+        after.modified = new Date().toISOString();
+        projectRef.current = after;
+        setProject(after);
+        setHistory((items) => [...items, before].slice(-100));
+        setFuture([]);
+        suppressCanvasClickRef.current = true;
+        window.setTimeout(() => { suppressCanvasClickRef.current = false; }, 0);
+      }
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, [tool, updateLive]);
+
+  const startSystemDrag = useCallback((event: ReactPointerEvent<SVGGElement>, system: SystemNode) => {
+    if (tool?.kind === "simultaneity") return;
+    if ((event.target as Element).closest("[data-anchor], [data-text-label]")) return;
+    if (event.button !== 0) return;
+    const group = selectedGroupId && projectRef.current.groups.find((item) => item.id === selectedGroupId && item.systemIds.includes(system.id));
+    if (group) return startGroupDrag(event, group);
+    event.preventDefault();
+    event.stopPropagation();
+    setSelectedSystemId(system.id);
+    setSelectedGroupId(null);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+    setSelectedRealizationRuleId(null);
+    const before = cloneProject(projectRef.current);
+    const start = { x: event.clientX, y: event.clientY };
+    const origin = { ...system.position };
+    const onMove = (moveEvent: PointerEvent) => {
+      const zoom = viewRef.current.zoom;
+      updateLive((draft) => {
+        const target = draft.systems.find((item) => item.id === system.id);
+        if (target) target.position = { x: origin.x + (moveEvent.clientX - start.x) / zoom, y: origin.y + (moveEvent.clientY - start.y) / zoom };
+      });
+    };
+    const onUp = () => {
+      const after = cloneProject(projectRef.current);
+      after.modified = new Date().toISOString();
+      projectRef.current = after;
+      setProject(after);
+      setHistory((items) => [...items, before].slice(-100));
+      setFuture([]);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, [selectedGroupId, startGroupDrag, tool, updateLive]);
+
+  const startLabelDrag = useCallback((event: ReactPointerEvent<SVGTextElement>, label: LabelRef) => {
+    if (event.button !== 0 || tool) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setSelectedSystemId(label.systemId);
+    setSelectedLabel(label);
+    setSelectedFeatureId(label.kind === "feature" ? label.key : null);
+    setSelectedRealizationRuleId(null);
+    const before = cloneProject(projectRef.current);
+    const system = projectRef.current.systems.find((item) => item.id === label.systemId);
+    if (!system) return;
+    const origin = { ...labelOffset(getLabelStyle(system, label)) };
+    const start = { x: event.clientX, y: event.clientY };
+    const onMove = (moveEvent: PointerEvent) => {
+      const zoom = viewRef.current.zoom;
+      updateLive((draft) => {
+        const target = draft.systems.find((item) => item.id === label.systemId);
+        if (!target) return;
+        const style = ensureLabelStyle(target, label);
+        style.offset = { x: origin.x + (moveEvent.clientX - start.x) / zoom, y: origin.y + (moveEvent.clientY - start.y) / zoom };
+      });
+    };
+    const onUp = () => {
+      const after = cloneProject(projectRef.current);
+      after.modified = new Date().toISOString();
+      projectRef.current = after;
+      setProject(after);
+      setHistory((items) => [...items, before].slice(-100));
+      setFuture([]);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, [tool, updateLive]);
+
+  const startRecursiveRouteDrag = useCallback((event: ReactPointerEvent<SVGCircleElement>, relation: Relation, index: 0 | 1, points: [Point, Point]) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setSelectedRelationId(relation.id);
+    setSelectedSystemId(relation.target.systemId);
+    const before = cloneProject(projectRef.current);
+    const start = { x: event.clientX, y: event.clientY };
+    const original = points.map((point) => ({ ...point })) as [Point, Point];
+    const onMove = (moveEvent: PointerEvent) => {
+      const zoom = viewRef.current.zoom;
+      updateLive((draft) => {
+        const item = draft.relations.find((candidate) => candidate.id === relation.id);
+        if (!item) return;
+        const ends = recursiveEndpoints(draft, item);
+        if (!ends) return;
+        const midpoint = { x: (ends.source.x + ends.target.x) / 2, y: (ends.source.y + ends.target.y) / 2 };
+        const next = original.map((point) => ({ ...point })) as [Point, Point];
+        next[index] = {
+          x: original[index].x + (moveEvent.clientX - start.x) / zoom,
+          y: original[index].y + (moveEvent.clientY - start.y) / zoom,
+        };
+        item.recursiveRoute = { points: next.map((point) => ({ x: point.x - midpoint.x, y: point.y - midpoint.y })) as [Point, Point] };
+      });
+    };
+    const onUp = () => {
+      const next = cloneProject(projectRef.current);
+      next.modified = new Date().toISOString();
+      projectRef.current = next;
+      setProject(next);
+      setHistory((items) => [...items, before].slice(-100));
+      setFuture([]);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, [updateLive]);
+
+  const startCanvasPan = useCallback((event: ReactPointerEvent<SVGRectElement>) => {
+    if (event.button !== 0 && event.button !== 1) return;
+    event.preventDefault();
+    const start = { x: event.clientX, y: event.clientY };
+    if (event.button === 0 && !event.shiftKey) {
+      const rectangle = svgRef.current?.getBoundingClientRect();
+      if (!rectangle) return;
+      const local = { x: start.x - rectangle.left, y: start.y - rectangle.top };
+      let moved = false;
+      const onMove = (moveEvent: PointerEvent) => {
+        if (Math.hypot(moveEvent.clientX - start.x, moveEvent.clientY - start.y) < 5 && !moved) return;
+        moved = true;
+        setSelectionBox({ x: Math.min(local.x, moveEvent.clientX - rectangle.left), y: Math.min(local.y, moveEvent.clientY - rectangle.top),
+          width: Math.abs(moveEvent.clientX - start.x), height: Math.abs(moveEvent.clientY - start.y) });
+      };
+      const onUp = (upEvent: PointerEvent) => {
+        setSelectionBox(null);
+        if (moved) {
+          const a = eventToWorld(start.x, start.y);
+          const b = eventToWorld(upEvent.clientX, upEvent.clientY);
+          const left = Math.min(a.x, b.x), right = Math.max(a.x, b.x);
+          const top = Math.min(a.y, b.y), bottom = Math.max(a.y, b.y);
+          const included = new Set(projectRef.current.systems.filter((system) =>
+            system.position.x >= left && system.position.x <= right && systemCentreY(system) >= top && systemCentreY(system) <= bottom).map((system) => system.id));
+          const group = [...projectRef.current.groups].sort((first, second) => second.systemIds.length - first.systemIds.length)
+            .find((item) => item.systemIds.length >= 2 && item.systemIds.every((id) => included.has(id)));
+          setSelectedGroupId(group?.id ?? null);
+          setSelectedSystemId(group ? null : [...included][0] ?? null);
+          setSelectedFeatureId(null);
+          setSelectedLabel(null);
+          setSelectedRelationId(null);
+          suppressCanvasClickRef.current = true;
+          window.setTimeout(() => { suppressCanvasClickRef.current = false; }, 0);
+        }
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      return;
+    }
+    const origin = { ...viewRef.current.offset };
+    const onMove = (moveEvent: PointerEvent) => updateLive((draft) => {
+      draft.view.offset = { x: origin.x + moveEvent.clientX - start.x, y: origin.y + moveEvent.clientY - start.y };
+    });
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, [eventToWorld, updateLive]);
+
+  const handleWheel = useCallback((event: WheelEvent<SVGSVGElement>) => {
+    event.preventDefault();
+    const rectangle = svgRef.current?.getBoundingClientRect();
+    if (!rectangle) return;
+    const old = viewRef.current;
+    const pointerX = event.clientX - rectangle.left;
+    const pointerY = event.clientY - rectangle.top;
+    const zoom = Math.max(0.25, Math.min(3, old.zoom * Math.exp(-event.deltaY * 0.001)));
+    const scale = zoom / old.zoom;
+    updateLive((draft) => {
+      draft.view.zoom = zoom;
+      draft.view.offset = { x: pointerX - (pointerX - old.offset.x) * scale, y: pointerY - (pointerY - old.offset.y) * scale };
+    });
+  }, [updateLive]);
+
+  const fitView = useCallback(() => {
+    const container = canvasRef.current;
+    if (!container || !projectRef.current.systems.length) return;
+    const bounds = projectBounds(projectRef.current);
+    const zoom = Math.max(0.25, Math.min(1.7, Math.min((container.clientWidth - 90) / bounds.width, (container.clientHeight - 90) / bounds.height)));
+    updateLive((draft) => {
+      draft.view.zoom = zoom;
+      draft.view.offset = { x: (container.clientWidth - bounds.width * zoom) / 2 - bounds.x * zoom, y: (container.clientHeight - bounds.height * zoom) / 2 - bounds.y * zoom };
+    });
+  }, [updateLive]);
+
+  const centerView = useCallback(() => {
+    const container = canvasRef.current;
+    if (!container || !projectRef.current.systems.length) return;
+    const bounds = projectBounds(projectRef.current);
+    updateLive((draft) => {
+      const zoom = draft.view.zoom;
+      draft.view.offset = {
+        x: container.clientWidth / 2 - (bounds.x + bounds.width / 2) * zoom,
+        y: container.clientHeight / 2 - (bounds.y + bounds.height / 2) * zoom,
+      };
+    });
+    announce("Drawing centered; layout unchanged");
+  }, [announce, updateLive]);
+
+  const saveBrowser = useCallback(() => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(projectRef.current));
+    announce("Saved in this browser");
+  }, [announce]);
+
+  const exportProject = useCallback(() => {
+    downloadBlob(new Blob([JSON.stringify(projectRef.current, null, 2)], { type: "application/json" }), `${safeFilename(projectRef.current.name)}.snj`);
+    announce("Project file downloaded");
+  }, [announce]);
+
+  const importProject = useCallback((file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const raw = JSON.parse(String(reader.result));
+        const next = raw.version === 4 ? normalizeProject(raw) : migrateLegacyProject(raw);
+        projectRef.current = next;
+        setProject(next);
+        setHistory([]);
+        setFuture([]);
+        setSelectedSystemId(next.systems[0]?.id ?? null);
+        setSelectedGroupId(null);
+        setSelectedFeatureId(null);
+        setSelectedLabel(null);
+        setTool(null);
+        announce("Project opened");
+      } catch {
+        announce("This project file is not valid");
+      }
+    };
+    reader.readAsText(file);
+  }, [announce]);
+
+  const prepareSvg = useCallback(() => {
+    if (!svgRef.current || !projectRef.current.systems.length) return null;
+    const clone = svgRef.current.cloneNode(true) as SVGSVGElement;
+    clone.querySelectorAll(".sn-canvas-background,.sn-selection-box,.sn-group-hit,.sn-system-hit,.sn-system-selection,.sn-feature-selection,.sn-text-selection,.sn-anchor,.sn-entry-target,.sn-route-handle,.sn-recursive-hit,.sn-rule-hit,.sn-rule-selected-dot").forEach((element) => element.remove());
+    clone.querySelectorAll(".simultaneity-group.is-selected").forEach((element) => element.classList.remove("is-selected"));
+    clone.querySelector(".sn-canvas-viewport")?.removeAttribute("transform");
+    const bounds = projectBounds(projectRef.current);
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    clone.setAttribute("viewBox", `${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`);
+    clone.setAttribute("width", String(Math.ceil(bounds.width)));
+    clone.setAttribute("height", String(Math.ceil(bounds.height)));
+    const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
+    style.textContent = `.sn-line{fill:none;stroke:#111;stroke-width:1.35;stroke-linecap:round;stroke-linejoin:round}.sn-square-bracket,.sn-square-junction{stroke-linecap:butt;stroke-linejoin:miter}.sn-arrow{marker-end:url(#sn-arrowhead)}.sn-label{fill:#111}.sn-system-name{fill:#555;letter-spacing:.08em;font-variant:small-caps}.sn-realization-label{fill:#111}.sn-realization-arrow{stroke-width:1.2}`;
+    clone.insertBefore(style, clone.firstChild);
+    return new XMLSerializer().serializeToString(clone);
+  }, []);
+
+  const exportSvg = useCallback(() => {
+    const markup = prepareSvg();
+    if (!markup) return announce("Add a system before exporting");
+    downloadBlob(new Blob([markup], { type: "image/svg+xml;charset=utf-8" }), `${safeFilename(projectRef.current.name)}.svg`);
+    announce("SVG exported");
+  }, [announce, prepareSvg]);
+
+  const exportPng = useCallback(() => {
+    const markup = prepareSvg();
+    if (!markup) return announce("Add a system before exporting");
+    const bounds = projectBounds(projectRef.current);
+    const url = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml;charset=utf-8" }));
+    const image = new Image();
+    image.onload = () => {
+      const scale = 2;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(bounds.width * scale);
+      canvas.height = Math.ceil(bounds.height * scale);
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((blob) => {
+        if (blob) downloadBlob(blob, `${safeFilename(projectRef.current.name)}.png`);
+        URL.revokeObjectURL(url);
+        announce("PNG exported");
+      }, "image/png");
+    };
+    image.src = url;
+  }, [announce, prepareSvg]);
+
+  const resetProject = useCallback(() => {
+    const next = cloneProject(DEFAULT_PROJECT);
+    next.modified = new Date().toISOString();
+    projectRef.current = next;
+    setProject(next);
+    setHistory([]);
+    setFuture([]);
+    setSelectedSystemId(next.systems[0]?.id ?? null);
+    setSelectedGroupId(null);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+    setTool(null);
+    announce("New project created");
+  }, [announce]);
+
+  const startSingleProject = useCallback((kind: SystemNode["kind"]) => {
+    const next = cloneProject(DEFAULT_PROJECT);
+    const labels = kind === "slanted" ? ["high", "median", "low"] : kind === "simul-delicacy" ? ["a", "b"] : ["x", "y"];
+    const system = makeSystem({ x: 310, y: 150 }, labels, kind);
+    next.systems = [system];
+    next.relations = [];
+    next.groups = [];
+    next.modified = new Date().toISOString();
+    projectRef.current = next;
+    setProject(next);
+    setHistory([]);
+    setFuture([]);
+    setSelectedSystemId(system.id);
+    setSelectedGroupId(null);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+    setRuleSources([]);
+    setTool(null);
+    announce("New project created");
+  }, [announce]);
+
+  const startSimultaneousProject = useCallback(() => {
+    const next = cloneProject(DEFAULT_PROJECT);
+    const first = makeSystem({ x: 330, y: 135 }, ["b", "c"]);
+    const second = makeSystem({ x: 330, y: 340 }, ["d", "e"]);
+    next.systems = [first, second];
+    next.groups = [{ id: makeId("group"), label: "a", systemIds: [first.id, second.id], labelStyle: {} }];
+    next.modified = new Date().toISOString();
+    projectRef.current = next;
+    setProject(next);
+    setHistory([]);
+    setFuture([]);
+    setSelectedSystemId(null);
+    setSelectedGroupId(next.groups[0].id);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+    setTool(null);
+    setRuleSources([]);
+    announce("New simultaneous system created");
+  }, [announce]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.getAttribute("role") === "combobox") return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        if (event.shiftKey) redo(); else undo();
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        saveBrowser();
+      }
+      if (event.key === "Escape") setTool(null);
+      if (selectedLabel && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+        event.preventDefault();
+        const amount = event.shiftKey ? 10 : 1;
+        updateSelectedLabelStyle((style) => {
+          const offset = labelOffset(style);
+          style.offset = {
+            x: offset.x + (event.key === "ArrowLeft" ? -amount : event.key === "ArrowRight" ? amount : 0),
+            y: offset.y + (event.key === "ArrowUp" ? -amount : event.key === "ArrowDown" ? amount : 0),
+          };
+        });
+      }
+      if ((event.key === "Delete" || event.key === "Backspace") && selectedSystemId && selectedLabel?.kind === "entry" && selectedLabel.systemId === selectedSystemId) {
+        event.preventDefault();
+        updateSystem(selectedSystemId, (system) => { system.entryLabel = ""; system.entryIsJunction = true; });
+        announce("Entry cleared to an unlabelled node");
+      } else if ((event.key === "Delete" || event.key === "Backspace") && selectedSystemId) {
+        event.preventDefault();
+        removeSystem(selectedSystemId);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [announce, redo, removeSystem, saveBrowser, selectedLabel, selectedSystemId, undo, updateSelectedLabelStyle, updateSystem]);
+
+  return (
+    <TooltipProvider delayDuration={300}>
+      <main className={`editor-shell sn-editor-shell ${leftCollapsed ? "is-left-collapsed" : ""} ${rightCollapsed ? "is-right-collapsed" : ""}`}>
+        <header className="editor-toolbar">
+          <div className="brand-lockup" aria-label="System Network Editor">
+            <span className="brand-mark" aria-hidden="true"><span>→</span><b>[</b></span>
+            <div><span className="brand-title">System Network</span><span className="brand-subtitle">Conventions editor</span></div>
+          </div>
+          <input className="project-title-input" value={project.name} onChange={(event) => commit((draft) => { draft.name = event.target.value; })} aria-label="Project name" />
+          <details className="project-text-settings">
+            <summary>Project text</summary>
+            <div className="project-text-menu">
+              <strong>Default typography</strong>
+              <label className="field-label">Font family<Select value={project.typography.fontFamily} onValueChange={(value: FontFamily) => commit((draft) => { draft.typography.fontFamily = value; })}><SelectTrigger className="field-select"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Arial">Arial</SelectItem><SelectItem value="Helvetica">Helvetica</SelectItem><SelectItem value="Times New Roman">Times New Roman</SelectItem><SelectItem value="Georgia">Georgia</SelectItem></SelectContent></Select></label>
+              <label className="field-label">Default size<input className="field-input" type="number" min="10" max="42" value={project.typography.fontSize} onChange={(event) => commit((draft) => { draft.typography.fontSize = Math.max(10, Math.min(42, Number(event.target.value) || 17)); })} /></label>
+              <label className="field-label">Weight<Select value={String(project.typography.fontWeight)} onValueChange={(value) => commit((draft) => { draft.typography.fontWeight = Number(value) as 400 | 600 | 700; })}><SelectTrigger className="field-select"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="400">Regular</SelectItem><SelectItem value="600">Semibold</SelectItem><SelectItem value="700">Bold</SelectItem></SelectContent></Select></label>
+            </div>
+          </details>
+          <div className="toolbar-divider" />
+          <div className="toolbar-group">
+            <AlertDialog>
+              <Tooltip>
+                <TooltipTrigger asChild><AlertDialogTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="New project"><FilePlus2 /></Button></AlertDialogTrigger></TooltipTrigger>
+                <TooltipContent side="bottom" sideOffset={8}>New project</TooltipContent>
+              </Tooltip>
+              <AlertDialogContent>
+                <AlertDialogHeader><AlertDialogTitle>Create a new project?</AlertDialogTitle><AlertDialogDescription>Download the current project first if you want to keep a separate copy.</AlertDialogDescription></AlertDialogHeader>
+                <AlertDialogFooter className="new-project-options"><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={resetProject}>Start single system</AlertDialogAction><AlertDialogAction onClick={startSimultaneousProject}>Start simultaneous system</AlertDialogAction><AlertDialogAction onClick={() => startSingleProject("slanted")}>Start slanted system</AlertDialogAction><AlertDialogAction onClick={() => startSingleProject("simul-delicacy")}>Start combined selection</AlertDialogAction></AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+            <ToolButton label="Open .snj project" onClick={() => fileInputRef.current?.click()}><FolderOpen /></ToolButton>
+            <ToolButton label="Save in this browser" onClick={saveBrowser}><Save /></ToolButton>
+            <ToolButton label="Download project file" onClick={exportProject}><FileDown /></ToolButton>
+            <input ref={fileInputRef} type="file" accept=".snj,.json,application/json" hidden onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) importProject(file);
+              event.target.value = "";
+            }} />
+          </div>
+          <div className="toolbar-divider" />
+          <div className="toolbar-group">
+            <ToolButton label="Undo" onClick={undo} disabled={!history.length}><Undo2 /></ToolButton>
+            <ToolButton label="Redo" onClick={redo} disabled={!future.length}><Redo2 /></ToolButton>
+            <ToolButton label="Auto center (keep layout and zoom)" onClick={centerView}><Grid2X2 /></ToolButton>
+            <ToolButton label="Fit view" onClick={fitView}><Maximize2 /></ToolButton>
+            <ToolButton label="Zoom out" onClick={() => updateLive((draft) => { draft.view.zoom = Math.max(0.25, draft.view.zoom * 0.85); })}><ZoomOut /></ToolButton>
+            <span className="zoom-readout">{Math.round(project.view.zoom * 100)}%</span>
+            <ToolButton label="Zoom in" onClick={() => updateLive((draft) => { draft.view.zoom = Math.min(3, draft.view.zoom * 1.18); })}><ZoomIn /></ToolButton>
+          </div>
+          <div className="toolbar-spacer" />
+          <div className="export-group"><Button variant="outline" size="sm" onClick={exportPng}><Download /> PNG</Button><Button size="sm" onClick={exportSvg}><Download /> SVG</Button></div>
+        </header>
+
+        <aside className="template-panel" aria-label="Systemic conventions">
+          <button type="button" className="panel-toggle panel-toggle-left" aria-label={leftCollapsed ? "Expand conventions sidebar" : "Collapse conventions sidebar"} title={leftCollapsed ? "Expand conventions" : "Collapse conventions"} aria-expanded={!leftCollapsed} onClick={() => setLeftCollapsed((value) => !value)}>
+            {leftCollapsed ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
+            {leftCollapsed && <span>Conventions</span>}
+          </button>
+          <div className="panel-heading"><div><span className="panel-kicker">Systemic conventions</span><h2>{leftMode === "build" ? "Build from features" : "Structures & relations"}</h2></div><span className="panel-count">{TOOL_META.length}</span></div>
+          <div className="left-mode-tabs" role="group" aria-label="Left panel mode">
+            <button type="button" className={leftMode === "conventions" ? "is-active" : ""} aria-pressed={leftMode === "conventions"} onClick={() => setLeftMode("conventions")}>Conventions</button>
+            <button type="button" className={leftMode === "build" ? "is-active" : ""} aria-pressed={leftMode === "build"} onClick={() => setLeftMode("build")}>Build from features</button>
+          </div>
+          {leftMode === "conventions" ? <>
+          <div className="template-scroll">
+            {TOOL_META.map((item, index) => {
+              const active = !["basic", "simultaneity", "slanted", "simul-delicacy"].includes(item.kind) && tool?.kind === item.kind;
+              return (
+                <button
+                  key={item.kind}
+                  type="button"
+                  className={`template-card ${active ? "is-active" : ""}`}
+                  onClick={() => {
+                    if (item.kind === "basic") return addSystem();
+                    if (item.kind === "simultaneity") return addSimultaneousSystem();
+                    if (item.kind === "slanted" || item.kind === "simul-delicacy") return addSystem(undefined, item.kind);
+                    setTool(active ? null : { kind: item.kind, anchors: [], systemIds: [] });
+                    setSelectedFeatureId(null);
+                    setSelectedLabel(null);
+                  }}
+                >
+                  <span className="template-index">{String(index + 1).padStart(2, "0")}</span>
+                  <span className="template-preview"><TemplatePreview kind={item.kind} /></span>
+                  <span className="template-copy"><strong>{item.name}</strong><em>{item.zh}</em><small>{item.description}</small></span>
+                </button>
+              );
+            })}
+          </div>
+          <div className={`convention-instruction ${tool ? "is-active" : ""}`}>
+            <Braces aria-hidden="true" />
+            <div><strong>{tool ? TOOL_META.find((item) => item.kind === tool.kind)?.name : "How to build"}</strong><span>{toolInstruction(tool)}</span></div>
+            {tool?.kind === "simultaneity" && <Button variant="outline" size="sm" disabled={tool.systemIds.length < (tool.groupId ? 1 : 2)} onClick={finishGrouping}>Finish grouping</Button>}
+            {tool && <Button variant="ghost" size="sm" onClick={() => setTool(null)}>Cancel</Button>}
+          </div>
+          <Button variant="outline" size="sm" className="wide-action" onClick={() => setTool({ kind: "simultaneity", anchors: [], systemIds: [] })}>Group existing systems (2+)</Button>
+          </> : <div className="left-build-scroll">
+          <section className="rule-builder">
+            <h3>Build from features</h3>
+            <p>Select source features below, choose AND (all) or OR (any), enter the next system’s features separated by commas, then create it. The same source feature can be reused.</p>
+            <div className="rule-source-list">
+              {project.systems.flatMap((system) => system.features.map((feature) => {
+                const active = ruleSources.some((source) => source.systemId === system.id && source.key === feature.id);
+                return <button type="button" key={feature.id} aria-pressed={active} className={active ? "rule-source is-active" : "rule-source"} onClick={() => toggleRuleSource({ systemId: system.id, kind: "feature", key: feature.id })}>{feature.isJunction ? "○ node" : feature.label || "feature"}<small>{system.name}</small></button>;
+              }))}
+            </div>
+            <div className="rule-logic" role="group" aria-label="Entry condition logic">
+              <button type="button" aria-pressed={ruleLogic === "all"} className={ruleLogic === "all" ? "is-active" : ""} onClick={() => setRuleLogic("all")}>All selected (AND)</button>
+              <button type="button" aria-pressed={ruleLogic === "any"} className={ruleLogic === "any" ? "is-active" : ""} onClick={() => setRuleLogic("any")}>Any selected (OR)</button>
+            </div>
+            <label className="field-label">Next system features<input className="field-input" value={ruleFeatures} onChange={(event) => setRuleFeatures(event.target.value)} placeholder="x, y" /></label>
+            <Button size="sm" className="wide-action" onClick={createRuleSystem} disabled={!ruleSources.length}>Create next system</Button>
+            <Button variant="outline" size="sm" className="wide-action" onClick={createSimultaneousRule} disabled={ruleSources.length !== 1}>Create simultaneous system</Button>
+          </section>
+          </div>}
+        </aside>
+
+        <section ref={canvasRef} className="canvas-panel sn-canvas-panel" aria-label="System network drawing canvas">
+          <svg
+            ref={svgRef}
+            className="network-canvas"
+            onWheel={handleWheel}
+            onDoubleClick={(event) => {
+              if ((event.target as Element).closest("[data-system-node], [data-group-node]")) return;
+              addSystem(eventToWorld(event.clientX, event.clientY));
+            }}
+            onClick={() => {
+              if (suppressCanvasClickRef.current) { suppressCanvasClickRef.current = false; return; }
+              if (!tool) {
+                setSelectedSystemId(null);
+                setSelectedGroupId(null);
+                setSelectedFeatureId(null);
+                setSelectedLabel(null);
+                setSelectedRelationId(null);
+                setSelectedRealizationRuleId(null);
+              }
+            }}
+          >
+            <defs>
+              <pattern id="sn-paper-grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="0.65" fill="#d8d8d5" /></pattern>
+              <marker id="sn-arrowhead" viewBox="0 0 9 9" markerWidth="9" markerHeight="9" refX="8.8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4.5 L0 9 Z" fill="#111" /></marker>
+              <marker id="sn-realization-arrowhead" viewBox="0 0 7 7" markerWidth="7" markerHeight="7" refX="6.8" refY="3.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L7 3.5 L0 7 Z" fill="#111" /></marker>
+            </defs>
+            <rect className="sn-canvas-background" x="0" y="0" width="100%" height="100%" fill="url(#sn-paper-grid)" onPointerDown={startCanvasPan} />
+            <g className="sn-canvas-viewport" transform={`translate(${project.view.offset.x} ${project.view.offset.y}) scale(${project.view.zoom})`}>
+              {[...fanouts.values()].map((fanout, index) => <FanoutSvg key={index} fanout={fanout} />)}
+              {project.relations.map((relation) => <RelationSvg key={relation.id} relation={relation} project={project} fanouts={fanouts}
+                selected={selectedRelationId === relation.id}
+                onSelect={(id) => { setSelectedRelationId(id); setSelectedRealizationRuleId(null); setSelectedSystemId(relation.target.systemId); setSelectedFeatureId(null); setSelectedLabel(null); }}
+                onDragRoute={startRecursiveRouteDrag} />)}
+              {(project.realizationRules ?? []).map((rule) => <RealizationRuleSvg key={rule.id} rule={rule} project={project} selected={selectedRealizationRuleId === rule.id} onSelect={() => { setSelectedRealizationRuleId(rule.id); setSelectedSystemId(null); setSelectedGroupId(null); setSelectedRelationId(null); setSelectedFeatureId(null); setSelectedLabel(null); }} />)}
+              {project.systems.map((system) => (
+                <SystemDiagram
+                  key={system.id}
+                  system={system}
+                  typography={project.typography}
+                  selected={selectedSystemId === system.id || Boolean(selectedGroup?.systemIds.includes(system.id)) || (tool?.kind === "simultaneity" && tool.systemIds.includes(system.id))}
+                  selectedFeatureId={selectedSystemId === system.id ? selectedFeatureId : null}
+                  selectedLabel={selectedLabel}
+                  hasIncoming={incomingSystemIds.has(system.id)}
+                  hasRecursiveEntry={recursiveEntrySystemIds.has(system.id)}
+                  simultaneousMember={groupedSystemIds.has(system.id)}
+                  tool={tool}
+                  sourceAnchors={tool?.anchors ?? []}
+                  onSystemClick={handleSystemClick}
+                  onSystemDragStart={startSystemDrag}
+                  onFeatureClick={(systemId, featureId) => {
+                    setSelectedGroupId(null);
+                    setSelectedRelationId(null);
+                    setSelectedRealizationRuleId(null);
+                    if (tool?.kind === "simultaneity") {
+                      handleSystemClick(systemId);
+                    } else if (tool) {
+                      handleAnchorClick({ systemId, kind: "feature", key: featureId });
+                    } else {
+                      setSelectedSystemId(systemId);
+                      setSelectedFeatureId(featureId);
+                      setSelectedLabel({ systemId, kind: "feature", key: featureId });
+                    }
+                  }}
+                  onAnchorClick={handleAnchorClick}
+                  onEntryTargetClick={handleEntryTargetClick}
+                  onLabelClick={(label) => {
+                    if (tool?.kind === "simultaneity") return handleSystemClick(label.systemId);
+                    setSelectedGroupId(null);
+                    setSelectedRelationId(null);
+                    setSelectedRealizationRuleId(null);
+                    setSelectedSystemId(label.systemId);
+                    setSelectedFeatureId(label.kind === "feature" ? label.key : null);
+                    setSelectedLabel(label);
+                  }}
+                  onLabelDragStart={startLabelDrag}
+                  onEditFeature={(systemId, featureId, label) => updateSystem(systemId, (draft) => {
+                    const feature = draft.features.find((item) => item.id === featureId);
+                    if (feature) feature.label = label;
+                  })}
+                />
+              ))}
+              {project.groups.map((group) => <GroupSvg key={group.id} group={group} project={project} selected={selectedGroupId === group.id} tool={tool}
+                onSelect={(id) => { setSelectedGroupId(id); setSelectedSystemId(null); setSelectedFeatureId(null); setSelectedLabel(null); setSelectedRelationId(null); setSelectedRealizationRuleId(null); }}
+                onAnchorClick={handleAnchorClick} onDragStart={startGroupDrag} />)}
+            </g>
+            {selectionBox && <rect className="sn-selection-box" x={selectionBox.x} y={selectionBox.y} width={selectionBox.width} height={selectionBox.height} />}
+          </svg>
+          <div className="canvas-note"><span className="canvas-note-dot" />{tool ? toolInstruction(tool) : "Drag empty paper to select · Drag a selected group to move it · Shift-drag to pan"}</div>
+          <div className="canvas-coordinates">{project.systems.length} systems · {project.relations.length} relations</div>
+        </section>
+
+        <aside className="properties-panel" aria-label="Properties">
+          <button type="button" className="panel-toggle panel-toggle-right" aria-label={rightCollapsed ? "Expand properties sidebar" : "Collapse properties sidebar"} title={rightCollapsed ? "Expand properties" : "Collapse properties"} aria-expanded={!rightCollapsed} onClick={() => setRightCollapsed((value) => !value)}>
+            {rightCollapsed ? <PanelRightOpen aria-hidden="true" /> : <PanelRightClose aria-hidden="true" />}
+            {rightCollapsed && <span>Properties</span>}
+          </button>
+          <div className="panel-heading properties-heading"><div><span className="panel-kicker">Inspector</span><h2>{selectedRealizationRule ? "Shared realisation" : selectedGroup ? "Simultaneous system entry" : selectedRelation ? "Relation properties" : selectedFeature ? "Feature properties" : selectedSystem ? "System properties" : "Nothing selected"}</h2></div>{(selectedRealizationRule || selectedGroup || selectedSystem) && <span className="type-chip">{selectedRealizationRule ? "realisation" : selectedGroup ? "group" : selectedRelation ? "relation" : selectedFeature ? "feature" : "system"}</span>}</div>
+          {selectedRealizationRule ? <div className="properties-scroll">
+            <section className="property-section">
+              <div className="property-section-title"><span>01</span> Shared entry</div>
+              <p className="empty-property">{selectedRealizationRule.sources.map((source) => project.systems.find((system) => system.id === source.systemId)?.features.find((feature) => feature.id === source.key)?.label || "feature").join(selectedRealizationRule.logic === "all" ? " & " : " / ")}</p>
+              <label className="field-label">Entry logic<Select value={selectedRealizationRule.logic} onValueChange={(logic: "all" | "any") => updateRealizationRule((rule) => { rule.logic = logic; })}><SelectTrigger className="field-select"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Conjunctive (AND)</SelectItem><SelectItem value="any">Disjunctive (OR)</SelectItem></SelectContent></Select></label>
+              <label className="field-label">Source line shape<Select value={selectedRealizationRule.routing ?? "orthogonal"} onValueChange={(routing: "orthogonal" | "angled") => updateRealizationRule((rule) => { rule.routing = routing; })}><SelectTrigger className="field-select"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="orthogonal">Right angle</SelectItem><SelectItem value="angled">Straight to shared entry</SelectItem></SelectContent></Select></label>
+              <div className="sn-statement-geometry">
+                <label>Entry X<input type="number" value={selectedRealizationRule.position.x} onChange={(event) => updateRealizationRule((rule) => { rule.position.x = Number(event.target.value) || 0; })} /></label>
+                <label>Entry Y<input type="number" value={selectedRealizationRule.position.y} onChange={(event) => updateRealizationRule((rule) => { rule.position.y = Number(event.target.value) || 0; })} /></label>
+                <label>Opening<input type="number" min="24" max="180" value={selectedRealizationRule.opening ?? 64} onChange={(event) => updateRealizationRule((rule) => { rule.opening = Math.max(24, Math.min(180, Number(event.target.value) || 64)); })} /></label>
+              </div>
+            </section>
+            <section className="property-section">
+              <div className="property-section-title"><span>02</span> Realisation statement</div>
+              <label className="field-label">Statement text<input className="field-input" value={selectedRealizationRule.statement.operand} onChange={(event) => updateRealizationRule((rule) => { rule.statement.operand = event.target.value; })} /></label>
+              <div className="sn-statement-geometry">
+                <label>Start X<input type="number" value={selectedRealizationRule.statement.offset?.x ?? 0} onChange={(event) => updateRealizationRule((rule) => { rule.statement.offset = { x: Number(event.target.value) || 0, y: rule.statement.offset?.y ?? 0 }; })} /></label>
+                <label>Start Y<input type="number" value={selectedRealizationRule.statement.offset?.y ?? 0} onChange={(event) => updateRealizationRule((rule) => { rule.statement.offset = { x: rule.statement.offset?.x ?? 0, y: Number(event.target.value) || 0 }; })} /></label>
+                <label>Run ↘<input type="number" min="4" max="200" value={selectedRealizationRule.statement.dx ?? 12} onChange={(event) => updateRealizationRule((rule) => { rule.statement.dx = Math.max(4, Math.min(200, Number(event.target.value) || 12)); })} /></label>
+                <label>Drop ↘<input type="number" min="4" max="200" value={selectedRealizationRule.statement.dy ?? 12} onChange={(event) => updateRealizationRule((rule) => { rule.statement.dy = Math.max(4, Math.min(200, Number(event.target.value) || 12)); })} /></label>
+              </div>
+              <TextColorPicker label="Statement text color" value={selectedRealizationRule.statement.color} onChange={(color) => updateRealizationRule((rule) => { rule.statement.color = color; })} />
+              <Button variant="ghost" size="sm" className="wide-action delete-action" onClick={() => { commit((draft) => { draft.realizationRules = draft.realizationRules.filter((rule) => rule.id !== selectedRealizationRule.id); }); setSelectedRealizationRuleId(null); }}><Trash2 /> Delete shared realisation</Button>
+            </section>
+          </div> : selectedGroup ? (
+            <div className="properties-scroll">
+              <section className="property-section">
+                <div className="property-section-title"><span>01</span> Shared entry condition</div>
+                <label className="field-label">System name
+                  <input className="field-input" value={selectedGroup.name ?? ""} placeholder="SYSTEM" onChange={(event) => commit((draft) => {
+                    const group = draft.groups.find((item) => item.id === selectedGroup.id);
+                    if (group) group.name = event.target.value;
+                  })} />
+                </label>
+                <div className="compact-switch-field"><span>Show this system’s name</span><Switch checked={selectedGroup.showName ?? false} onCheckedChange={(checked) => commit((draft) => {
+                  const group = draft.groups.find((item) => item.id === selectedGroup.id);
+                  if (group) group.showName = checked;
+                })} aria-label="Show this simultaneous system’s name" /></div>
+                {selectedGroup.entrySource ? <p className="empty-property">This group already enters from another feature. Select that feature to edit its label.</p> : <>
+                  {!selectedGroup.entryLogic && <><label className="field-label">Entry label
+                    <input className="field-input" value={selectedGroup.label} placeholder="Unlabelled node" onChange={(event) => commit((draft) => {
+                      const group = draft.groups.find((item) => item.id === selectedGroup.id);
+                      if (group) { group.label = event.target.value; group.entryIsJunction = !event.target.value.trim(); }
+                    })} />
+                  </label><Button variant="outline" size="sm" className="wide-action" onClick={() => commit((draft) => { const group = draft.groups.find((item) => item.id === selectedGroup.id); if (group) { group.label = ""; group.entryIsJunction = true; } })}>Clear entry to empty node</Button></>}
+                  <label className="field-label">Entry logic
+                    <Select value={selectedGroup.entryLogic ?? "single"} onValueChange={(value: "single" | "conjunction" | "disjunction") => commit((draft) => {
+                      const group = draft.groups.find((item) => item.id === selectedGroup.id);
+                      if (!group) return;
+                      if (value === "single") {
+                        if (group.entrySources?.[0]) { group.label = group.entrySources[0].label; group.entryIsJunction = Boolean(group.entrySources[0].isJunction || !group.label.trim()); }
+                        const ids = new Set(group.entrySources?.map((item) => item.id) ?? []);
+                        draft.relations = draft.relations.filter((relation) => ![...relation.sources, relation.target].some((anchor) => anchor.kind === "group-entry-feature" && anchor.systemId === group.id && ids.has(anchor.key)));
+                        group.entryLogic = undefined;
+                        group.entrySources = undefined;
+                      } else {
+                        group.entrySources ??= [{ id: makeId("entry"), label: group.label, isJunction: group.entryIsJunction }, { id: makeId("entry"), label: "feature" }];
+                        group.entryLogic = value;
+                      }
+                    })}>
+                      <SelectTrigger className="field-select"><SelectValue /></SelectTrigger>
+                      <SelectContent><SelectItem value="single">Single entry</SelectItem><SelectItem value="conjunction">Conjunctive entry (AND)</SelectItem><SelectItem value="disjunction">Disjunctive entry (OR)</SelectItem></SelectContent>
+                    </Select>
+                  </label>
+                  {selectedGroup.entryLogic && <>
+                    <p className="empty-property">Each line below is an independent feature or connectable blank node of the shared entry.</p>
+                    <div className="feature-editor-list">{selectedGroup.entrySources?.map((source, index) => <div className="feature-editor-row" key={source.id}>
+                      <span className="feature-order">{String(index + 1).padStart(2, "0")}</span>
+                      <input className="feature-name-input" value={source.label} placeholder={source.isJunction ? "Unlabelled node" : "entry feature"} onChange={(event) => commit((draft) => {
+                        const item = draft.groups.find((group) => group.id === selectedGroup.id)?.entrySources?.find((entry) => entry.id === source.id);
+                        if (item) { item.label = event.target.value; if (item.label) item.isJunction = false; }
+                      })} />
+                      <button type="button" className="icon-plain danger" aria-label={`Remove shared entry source ${index + 1}`} onClick={() => commit((draft) => {
+                        const group = draft.groups.find((item) => item.id === selectedGroup.id);
+                        if (!group?.entrySources) return;
+                        group.entrySources = group.entrySources.filter((item) => item.id !== source.id);
+                        draft.relations = draft.relations.filter((relation) => !relationTouchesFeature(relation, source.id));
+                        if (group.entrySources.length < 2) {
+                          group.label = group.entrySources[0]?.label ?? "";
+                          group.entryIsJunction = Boolean(group.entrySources[0]?.isJunction || !group.label.trim());
+                          group.entryLogic = undefined;
+                          group.entrySources = undefined;
+                        }
+                      })}><Trash2 /></button>
+                    </div>)}</div>
+                    <Button variant="outline" size="sm" className="wide-action" onClick={() => commit((draft) => {
+                      draft.groups.find((item) => item.id === selectedGroup.id)?.entrySources?.push({ id: makeId("entry"), label: "feature" });
+                    })}><Plus /> Add entry feature</Button>
+                    <Button variant="outline" size="sm" className="wide-action" onClick={() => commit((draft) => {
+                      draft.groups.find((item) => item.id === selectedGroup.id)?.entrySources?.push({ id: makeId("entry"), label: "", isJunction: true });
+                    })}><Plus /> Add entry node (no label)</Button>
+                  </>}
+                </>}
+              </section>
+              <section className="property-section">
+                <div className="property-section-title"><span>02</span> Systems in this group</div>
+                <p className="empty-property">{selectedGroup.systemIds.length} systems share this entry condition.</p>
+                <Button variant="outline" size="sm" className="wide-action" onClick={() => addSystemToGroup(selectedGroup.id)}><Plus /> Add system</Button>
+                <Button variant="ghost" size="sm" className="wide-action" onClick={() => setTool({ kind: "simultaneity", anchors: [], systemIds: [], groupId: selectedGroup.id })}>Add existing system</Button>
+              </section>
+            </div>
+          ) : selectedSystem ? (
+            <div className="properties-scroll">
+              {(selectedRelation || selectedFeature) && <button type="button" className="inspector-back" onClick={() => { setSelectedRelationId(null); setSelectedFeatureId(null); setSelectedLabel(null); }}>← System properties</button>}
+              {!selectedRelation && !selectedFeature && <section className="property-section">
+                <div className="property-section-title"><span>01</span> System</div>
+                <label className="field-label">System convention
+                  <Select value={selectedSystem.kind ?? "delicacy"} onValueChange={(value: NonNullable<SystemNode["kind"]>) => updateSystem(selectedSystem.id, (system) => { system.kind = value; })}>
+                    <SelectTrigger className="field-select"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="delicacy">Single system</SelectItem><SelectItem value="slanted">Slanted system</SelectItem><SelectItem value="simul-delicacy">Combined selection</SelectItem></SelectContent>
+                  </Select>
+                </label>
+                <label className="field-label">System name<input className="field-input" value={selectedSystem.name} onFocus={() => setSelectedLabel({ systemId: selectedSystem.id, kind: "name", key: "name" })} onChange={(event) => updateSystem(selectedSystem.id, (system) => { system.name = event.target.value; })} /></label>
+                <div className="compact-switch-field"><span>Show this system’s name</span><Switch checked={selectedSystem.showName ?? false} onCheckedChange={(checked) => updateSystem(selectedSystem.id, (system) => { system.showName = checked; })} aria-label="Show this system’s name" /></div>
+                {!selectedSystem.entryLogic && <>
+                  <label className="field-label">Entry condition<input className="field-input" value={selectedSystem.entryLabel} placeholder="Unlabelled node" onFocus={() => { setSelectedFeatureId(null); setSelectedLabel({ systemId: selectedSystem.id, kind: "entry", key: "entry" }); }} onChange={(event) => updateSystem(selectedSystem.id, (system) => { system.entryLabel = event.target.value; system.entryIsJunction = !event.target.value.trim(); })} /></label>
+                  <Button variant="outline" size="sm" className="wide-action" onClick={() => updateSystem(selectedSystem.id, (system) => { system.entryLabel = ""; system.entryIsJunction = true; })}>Clear entry to empty node</Button>
+                </>}
+                {!incomingSystemIds.has(selectedSystem.id) && !groupedSystemIds.has(selectedSystem.id) && <div className="simultaneous-group-editor">
+                  <label className="field-label">Initial entry logic
+                    <Select value={selectedSystem.entryLogic ?? "single"} onValueChange={(value: "single" | "conjunction" | "disjunction") => {
+                      commit((draft) => {
+                        const system = draft.systems.find((item) => item.id === selectedSystem.id);
+                        if (!system) return;
+                        if (value === "single") {
+                          if (system.entrySources?.[0]) { system.entryLabel = system.entrySources[0].label; system.entryIsJunction = Boolean(system.entrySources[0].isJunction || !system.entryLabel.trim()); }
+                          const ids = new Set(system.entrySources?.map((source) => source.id) ?? []);
+                          draft.relations = draft.relations.filter((relation) => ![...relation.sources, relation.target].some((anchor) => anchor.systemId === system.id && anchor.kind === "entry-feature" && ids.has(anchor.key)));
+                          system.entryLogic = undefined;
+                          system.entrySources = undefined;
+                        } else {
+                          system.entrySources ??= [
+                            { id: makeId("entry"), label: system.entryLabel, isJunction: system.entryIsJunction },
+                            { id: makeId("entry"), label: "b" },
+                          ];
+                          system.entryLogic = value;
+                        }
+                      });
+                      setSelectedLabel(null);
+                    }}>
+                      <SelectTrigger className="field-select"><SelectValue /></SelectTrigger>
+                      <SelectContent><SelectItem value="single">Single entry</SelectItem><SelectItem value="conjunction">Conjunctive entry (AND)</SelectItem><SelectItem value="disjunction">Disjunctive entry (OR)</SelectItem></SelectContent>
+                    </Select>
+                  </label>
+                  {selectedSystem.entryLogic && <>
+                    <p className="empty-property">Each source is an independent feature or blank node. Drag the whole system to reposition the entry.</p>
+                    <div className="feature-editor-list">{selectedSystem.entrySources?.map((source, index) => <div key={source.id} className="feature-editor-row">
+                      <span className="feature-order">{String(index + 1).padStart(2, "0")}</span>
+                      <input className="feature-name-input" value={source.label} placeholder={source.isJunction ? "Unlabelled node" : "entry feature"} onChange={(event) => updateSystem(selectedSystem.id, (system) => {
+                        const item = system.entrySources?.find((candidate) => candidate.id === source.id);
+                        if (item) { item.label = event.target.value; if (event.target.value) item.isJunction = false; }
+                      })} />
+                      <button type="button" className="icon-plain danger" aria-label={`Remove entry source ${index + 1}`} onClick={() => commit((draft) => {
+                        const system = draft.systems.find((item) => item.id === selectedSystem.id);
+                        if (!system?.entrySources) return;
+                        system.entrySources = system.entrySources.filter((item) => item.id !== source.id);
+                        draft.relations = draft.relations.filter((relation) => !relationTouchesFeature(relation, source.id));
+                        if (system.entrySources.length < 2) {
+                          system.entryLabel = system.entrySources[0]?.label ?? "";
+                          system.entryIsJunction = Boolean(system.entrySources[0]?.isJunction || !system.entryLabel.trim());
+                          system.entryLogic = undefined;
+                          system.entrySources = undefined;
+                        }
+                      })}><Trash2 /></button>
+                    </div>)}</div>
+                    <Button variant="outline" size="sm" className="wide-action" onClick={() => updateSystem(selectedSystem.id, (system) => { system.entrySources?.push({ id: makeId("entry"), label: "feature" }); })}><Plus /> Add entry feature</Button>
+                    <Button variant="outline" size="sm" className="wide-action" onClick={() => updateSystem(selectedSystem.id, (system) => { system.entrySources?.push({ id: makeId("entry"), label: "", isJunction: true }); })}><Plus /> Add entry node (no label)</Button>
+                  </>}
+                </div>}
+                {project.groups.filter((group) => group.systemIds.includes(selectedSystem.id)).map((group) => (
+                  <div className="simultaneous-group-editor" key={group.id}>
+                    <label className="field-label">Shared entry condition
+                      <input className="field-input" value={group.label} onChange={(event) => commit((draft) => { const item = draft.groups.find((candidate) => candidate.id === group.id); if (item) item.label = event.target.value; })} />
+                    </label>
+                    <p className="empty-property">Simultaneous system · {group.systemIds.length} systems</p>
+                    <Button variant="outline" size="sm" className="wide-action" onClick={() => addSystemToGroup(group.id)}><Plus /> Add system</Button>
+                    <Button variant="ghost" size="sm" className="wide-action" onClick={() => setTool({ kind: "simultaneity", anchors: [], systemIds: [], groupId: group.id })}>Add existing system</Button>
+                  </div>
+                ))}
+                <details className="advanced-property"><summary>Advanced layout</summary>
+                <label className="field-label">Feature spacing (px; auto minimum for text)
+                  <input className="field-input" type="number" min="42" max="180" step="1" value={spacingDraft}
+                    onChange={(event) => setSpacingDraft(event.target.value)}
+                    onBlur={() => {
+                      const value = Math.max(42, Math.min(180, Number(spacingDraft) || 52));
+                      setSpacingDraft(String(value));
+                      if (value !== (selectedSystem.featureSpacing ?? 52)) updateSystem(selectedSystem.id, (system) => { system.featureSpacing = value; });
+                    }}
+                    onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+                </label>
+                </details>
+              </section>}
+
+              {!selectedRelation && !selectedFeature && <section className="property-section">
+                <div className="property-section-title"><span>02</span> Connections</div>
+                {project.relations.filter((relation) => relationTouchesSystem(relation, selectedSystem.id)).map((relation) => <button type="button" className="inspector-link" key={relation.id} onClick={() => { setSelectedRelationId(relation.id); setSelectedFeatureId(null); setSelectedLabel(null); }}>{relationLabel(relation.kind)} →</button>)}
+                {(project.realizationRules ?? []).filter((rule) => rule.sources.some((source) => source.systemId === selectedSystem.id)).map((rule) => <button type="button" className="inspector-link" key={rule.id} onClick={() => { setSelectedRealizationRuleId(rule.id); setSelectedSystemId(null); }}>Shared realisation → {rule.statement.operand}</button>)}
+                {project.groups.filter((group) => group.systemIds.includes(selectedSystem.id)).map((group) => <button type="button" className="inspector-link" key={group.id} onClick={() => { setSelectedGroupId(group.id); setSelectedSystemId(null); setSelectedRelationId(null); }}>Simultaneous system →</button>)}
+                {!project.relations.some((relation) => relationTouchesSystem(relation, selectedSystem.id)) && !(project.realizationRules ?? []).some((rule) => rule.sources.some((source) => source.systemId === selectedSystem.id)) && !project.groups.some((group) => group.systemIds.includes(selectedSystem.id)) && <p className="empty-property">Use a convention on the left to connect systems.</p>}
+              </section>}
+
+              {!selectedRelation && !selectedFeature && <details className="property-section advanced-property">
+                <summary>Create shared realisation from features</summary>
+                <p className="empty-property">Select two or more features, then create a direct AND/OR entry to a realisation statement.</p>
+                <div className="rule-source-list">
+                  {project.systems.flatMap((system) => system.features.map((feature) => {
+                    const active = realizationSources.some((source) => source.systemId === system.id && source.key === feature.id);
+                    return <button type="button" key={feature.id} aria-pressed={active} className={active ? "rule-source is-active" : "rule-source"} onClick={() => setRealizationSources((current) => active ? current.filter((source) => source.systemId !== system.id || source.key !== feature.id) : [...current, { systemId: system.id, kind: "feature", key: feature.id }])}>{feature.isJunction ? "○ node" : feature.label || "feature"}<small>{system.name}</small></button>;
+                  }))}
+                </div>
+                <div className="rule-logic" role="group" aria-label="Shared realisation entry logic"><button type="button" className={realizationLogic === "all" ? "is-active" : ""} aria-pressed={realizationLogic === "all"} onClick={() => setRealizationLogic("all")}>AND</button><button type="button" className={realizationLogic === "any" ? "is-active" : ""} aria-pressed={realizationLogic === "any"} onClick={() => setRealizationLogic("any")}>OR</button></div>
+                <label className="field-label">Statement text<input className="field-input" value={realizationOperand} onChange={(event) => setRealizationOperand(event.target.value)} placeholder="realisation" /></label>
+                <Button size="sm" className="wide-action" disabled={realizationSources.length < 2 || !realizationOperand.trim()} onClick={createRealizationRule}>Create shared realisation</Button>
+              </details>}
+
+              {selectedFeature && !selectedRelation && <section className="property-section">
+                <div className="property-section-title"><span>01</span> Selected feature</div>
+                <label className="field-label">Feature text<input className="field-input" value={selectedFeature.label} onChange={(event) => updateSystem(selectedSystem.id, (system) => { const feature = system.features.find((item) => item.id === selectedFeature.id); if (feature) { feature.label = event.target.value; if (event.target.value) feature.isJunction = false; } })} /></label>
+                <label className="field-label">Superscript (e.g. I or T)<input className="field-input" value={selectedFeature.superscript ?? ""} placeholder="I / T" onChange={(event) => updateSystem(selectedSystem.id, (system) => { const feature = system.features.find((item) => item.id === selectedFeature.id); if (feature) feature.superscript = event.target.value; })} /></label>
+                <TextColorPicker label="Feature text color" value={selectedFeature.textStyle?.color} onChange={(color) => updateSystem(selectedSystem.id, (system) => { const feature = system.features.find((item) => item.id === selectedFeature.id); if (feature) { feature.textStyle ??= {}; feature.textStyle.color = color; } })} />
+              </section>}
+
+              {!selectedRelation && <section className="property-section">
+                <div className="property-section-title"><span>{selectedFeature ? "02" : "03"}</span> Features</div>
+                <div className="feature-editor-list">
+                  {selectedSystem.features.map((feature, index) => (
+                    <div key={feature.id} className={`feature-editor-row ${selectedFeatureId === feature.id ? "is-active" : ""}`}>
+                      <button type="button" className="feature-order" onClick={() => { setSelectedFeatureId(feature.id); setSelectedLabel({ systemId: selectedSystem.id, kind: "feature", key: feature.id }); }}>{String(index + 1).padStart(2, "0")}</button>
+                      <input className="feature-name-input" value={feature.label} placeholder={feature.isJunction ? "Unlabelled node" : "feature"} onFocus={() => { setSelectedFeatureId(feature.id); setSelectedLabel({ systemId: selectedSystem.id, kind: "feature", key: feature.id }); }} onChange={(event) => updateSystem(selectedSystem.id, (system) => { const item = system.features.find((candidate) => candidate.id === feature.id); if (item) { item.label = event.target.value; if (event.target.value) item.isJunction = false; } })} />
+                      <button type="button" className="icon-plain" aria-label={`Use ${feature.label} as a relation source`} onClick={() => { setSelectedFeatureId(feature.id); setSelectedLabel({ systemId: selectedSystem.id, kind: "feature", key: feature.id }); }}><Link2 /></button>
+                      <button type="button" className="icon-plain danger" aria-label={selectedSystem.features.length === 1 ? "Clear feature to empty node" : `Delete ${feature.label}`} onClick={() => {
+                        commit((draft) => {
+                          const system = draft.systems.find((item) => item.id === selectedSystem.id);
+                          if (!system) return;
+                          if (system.features.length === 1) {
+                            // Keep the anchor ID, so recursive links to this node do not break.
+                            system.features[0] = { ...system.features[0], label: "", superscript: "", isJunction: true, realizations: [], textStyle: {} };
+                            return;
+                          }
+                          system.features = system.features.filter((item) => item.id !== feature.id);
+                          draft.relations = draft.relations.filter((relation) => !relationTouchesFeature(relation, feature.id));
+                          draft.realizationRules = (draft.realizationRules ?? []).filter((rule) => !rule.sources.some((source) => source.key === feature.id));
+                          if (system.features.length === 1) {
+                            const remaining = system.features[0];
+                            const connected = draft.relations.some((relation) => relationTouchesFeature(relation, remaining.id));
+                            if (!connected && !remaining.realizations.length) {
+                              remaining.label = "";
+                              remaining.superscript = "";
+                              remaining.isJunction = true;
+                              remaining.textStyle = {};
+                            }
+                          }
+                        });
+                        setSelectedFeatureId(null);
+                        setSelectedLabel(null);
+                      }}><Trash2 /></button>
+                    </div>
+                  ))}
+                </div>
+                <Button variant="outline" size="sm" className="wide-action" onClick={() => {
+                  const feature: Feature = { id: makeId("feature"), label: "feature", realizations: [], textStyle: {} };
+                  updateSystem(selectedSystem.id, (system) => {
+                    if (system.features.length === 1) {
+                      system.kind = "delicacy";
+                      const existing = system.features[0];
+                      if (existing.isJunction || !existing.label.trim()) {
+                        existing.label = "feature 1";
+                        existing.isJunction = false;
+                        feature.label = "feature 2";
+                      }
+                    }
+                    system.features.push(feature);
+                  });
+                  setSelectedFeatureId(feature.id);
+                  setSelectedLabel({ systemId: selectedSystem.id, kind: "feature", key: feature.id });
+                }}><Plus /> Add feature</Button>
+                <Button variant="outline" size="sm" className="wide-action" onClick={() => {
+                  const feature: Feature = { id: makeId("feature"), label: "", isJunction: true, realizations: [], textStyle: {} };
+                  updateSystem(selectedSystem.id, (system) => system.features.push(feature));
+                  setSelectedFeatureId(feature.id);
+                  setSelectedLabel(null);
+                }}><Plus /> Add node (no label)</Button>
+              </section>}
+
+              {!selectedRelation && selectedLabel && selectedLabel.systemId === selectedSystem.id && <details className="property-section advanced-property">
+                <summary>Text position and style</summary>
+                {selectedLabel && selectedLabel.systemId === selectedSystem.id ? (
+                  <div className="label-adjuster sn-label-adjuster">
+                    <div className="label-adjuster-heading"><div><strong>{selectedLabel.kind === "feature" ? "Feature" : selectedLabel.kind === "entry" ? "Entry condition" : "System name"}</strong><small>Drag on canvas or enter an offset</small></div><Button variant="ghost" size="sm" onClick={() => updateSelectedLabelStyle((style) => { delete style.offset; delete style.fontSize; delete style.fontWeight; delete style.fontStyle; })}>Reset</Button></div>
+                    <div className="position-fields">
+                      <label>X<input type="number" value={Math.round(selectedLabelStyle?.offset?.x ?? 0)} onChange={(event) => updateSelectedLabelStyle((style) => { style.offset = { x: Number(event.target.value) || 0, y: style.offset?.y ?? 0 }; })} /></label>
+                      <label>Y<input type="number" value={Math.round(selectedLabelStyle?.offset?.y ?? 0)} onChange={(event) => updateSelectedLabelStyle((style) => { style.offset = { x: style.offset?.x ?? 0, y: Number(event.target.value) || 0 }; })} /></label>
+                      <label>Size<input type="number" min="10" max="48" value={selectedLabelStyle?.fontSize ?? project.typography.fontSize} onChange={(event) => updateSelectedLabelStyle((style) => { style.fontSize = Math.max(10, Math.min(48, Number(event.target.value) || project.typography.fontSize)); })} /></label>
+                    </div>
+                    <div className="two-column-fields label-style-fields">
+                      <label className="field-label">Weight<Select value={String(selectedLabelStyle?.fontWeight ?? project.typography.fontWeight)} onValueChange={(value) => updateSelectedLabelStyle((style) => { style.fontWeight = Number(value) as 400 | 600 | 700; })}><SelectTrigger className="field-select"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="400">Regular</SelectItem><SelectItem value="600">Semibold</SelectItem><SelectItem value="700">Bold</SelectItem></SelectContent></Select></label>
+                      <label className="field-label">Style<Select value={selectedLabelStyle?.fontStyle ?? "normal"} onValueChange={(value: FontStyle) => updateSelectedLabelStyle((style) => { style.fontStyle = value; })}><SelectTrigger className="field-select"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="normal">Normal</SelectItem><SelectItem value="italic">Italic</SelectItem></SelectContent></Select></label>
+                    </div>
+                    <TextColorPicker label="Text color" value={selectedLabelStyle?.color} onChange={(color) => updateSelectedLabelStyle((style) => { style.color = color; })} />
+                  </div>
+                ) : null}
+              </details>}
+
+              {selectedFeature && !selectedRelation && <section className="property-section">
+                <div className="property-section-title"><span>04</span> Realisation statements</div>
+                {selectedFeature ? (
+                  <>
+                    <p className="selected-feature-note">Statements for <strong>{selectedFeature.label}</strong></p>
+                    <p className="empty-property">Each statement has a diagonal arrow. Adjust its start position and horizontal run / vertical drop below.</p>
+                    <div className="realization-editor-list">
+                      {selectedFeature.realizations.map((statement) => (
+                        <div className="sn-statement-editor" key={statement.id}><div className="realization-editor-row sn-statement-text-row">
+                          <input className="field-input" value={statement.operand} placeholder="Statement text" onChange={(event) => updateSystem(selectedSystem.id, (system) => { const item = system.features.find((feature) => feature.id === selectedFeature.id)?.realizations.find((entry) => entry.id === statement.id); if (item) item.operand = event.target.value; })} />
+                          <Button variant="ghost" size="icon-xs" aria-label="Remove statement" onClick={() => updateSystem(selectedSystem.id, (system) => { const feature = system.features.find((item) => item.id === selectedFeature.id); if (feature) feature.realizations = feature.realizations.filter((item) => item.id !== statement.id); })}><Trash2 /></Button>
+                        </div>
+                          <div className="sn-statement-geometry">
+                            <label>Start X<input type="number" value={statement.offset?.x ?? 0} onChange={(event) => updateSelectedRealization(statement.id, (item) => { item.offset = { x: Number(event.target.value) || 0, y: item.offset?.y ?? 0 }; })} /></label>
+                            <label>Start Y<input type="number" value={statement.offset?.y ?? 0} onChange={(event) => updateSelectedRealization(statement.id, (item) => { item.offset = { x: item.offset?.x ?? 0, y: Number(event.target.value) || 0 }; })} /></label>
+                            <label>Run ↘<input type="number" min="4" max="200" value={statement.dx ?? 12} onChange={(event) => updateSelectedRealization(statement.id, (item) => { item.dx = Math.max(4, Math.min(200, Number(event.target.value) || 12)); })} /></label>
+                            <label>Drop ↘<input type="number" min="4" max="200" value={statement.dy ?? 12} onChange={(event) => updateSelectedRealization(statement.id, (item) => { item.dy = Math.max(4, Math.min(200, Number(event.target.value) || 12)); })} /></label>
+                          </div>
+                          <TextColorPicker label="Statement text color" value={statement.color} onChange={(color) => updateSelectedRealization(statement.id, (item) => { item.color = color; })} />
+                        </div>
+                      ))}
+                    </div>
+                    <Button variant="outline" size="sm" className="wide-action" onClick={() => updateSystem(selectedSystem.id, (system) => { system.features.find((feature) => feature.id === selectedFeature.id)?.realizations.push({ id: makeId("realization"), operator: "+", operand: "" }); })}><Plus /> Add statement</Button>
+                  </>
+                ) : null}
+              </section>}
+
+              {selectedRelation && <section className="property-section">
+                <div className="property-section-title"><span>01</span> Relation</div>
+                {project.relations.filter((relation) => relation.id === selectedRelation.id).map((relation) => (
+                  <div className={`relation-editor ${selectedRelationId === relation.id ? "is-active" : ""}`} key={relation.id}>
+                    <div className="connection-list-row"><span>{relationLabel(relation.kind)}</span><Button variant="ghost" size="icon-xs" aria-label="Delete relation" onClick={() => { commit((draft) => { draft.relations = draft.relations.filter((item) => item.id !== relation.id); }); setSelectedRelationId(null); }}><Trash2 /></Button></div>
+                    {relation.kind === "disjunction" && <div className="disjunction-settings"><label className="field-label">Entry shape
+                      <Select value={relation.routing ?? "auto"} onValueChange={(value: "auto" | "orthogonal" | "trapezoid" | "angled") => commit((draft) => {
+                        const item = draft.relations.find((candidate) => candidate.id === relation.id);
+                        if (item) item.routing = value;
+                      })}>
+                        <SelectTrigger className="field-select"><SelectValue /></SelectTrigger>
+                        <SelectContent><SelectItem value="auto">Auto (follow next system)</SelectItem><SelectItem value="orthogonal">Right-angle bracket</SelectItem><SelectItem value="trapezoid">Open trapezoid</SelectItem><SelectItem value="angled">Angled polyline</SelectItem></SelectContent>
+                      </Select>
+                    </label>
+                    {(relation.routing === undefined || relation.routing === "auto" || relation.routing === "trapezoid") && <div className="two-column-fields">
+                      <label className="field-label">Distance to system (px)<input className="field-input" type="number" min="36" max="300" value={relation.disjunctionShape?.distance ?? 62} onChange={(event) => commit((draft) => {
+                        const item = draft.relations.find((candidate) => candidate.id === relation.id);
+                        if (item) item.disjunctionShape = { distance: Math.max(36, Math.min(300, Number(event.target.value) || 62)), opening: item.disjunctionShape?.opening ?? 64 };
+                      })} /></label>
+                      <label className="field-label">Opening height (px)<input className="field-input" type="number" min="24" max="180" value={relation.disjunctionShape?.opening ?? 64} onChange={(event) => commit((draft) => {
+                        const item = draft.relations.find((candidate) => candidate.id === relation.id);
+                        if (item) item.disjunctionShape = { distance: item.disjunctionShape?.distance ?? 62, opening: Math.max(24, Math.min(180, Number(event.target.value) || 64)) };
+                      })} /></label>
+                    </div>}</div>}
+                    {relation.kind === "recursive" && <>
+                      <p className="empty-property">Select this connection, then drag either round handle on the canvas to route it around other systems.</p>
+                      <Button variant="outline" size="sm" className="wide-action" onClick={() => {
+                        setSelectedRelationId(relation.id);
+                        setSelectedSystemId(relation.target.systemId);
+                      }}>Edit recursive route</Button>
+                      {relation.recursiveRoute && <Button variant="ghost" size="sm" className="wide-action" onClick={() => commit((draft) => {
+                        const item = draft.relations.find((candidate) => candidate.id === relation.id);
+                        if (item) delete item.recursiveRoute;
+                      })}>Reset route</Button>}
+                    </>}
+                  </div>
+                ))}
+              </section>}
+            </div>
+          ) : (
+            <div className="properties-empty"><div className="empty-glyph">[</div><h3>Select a system</h3><p>Choose a square bracket on the canvas to edit its condition and features.</p></div>
+          )}
+          {selectedSystem && !selectedRelation && !selectedFeature && <div className="property-actions"><Button variant="outline" size="sm" onClick={() => duplicateSystem(selectedSystem.id)}><Copy /> Duplicate</Button><Button variant="ghost" size="sm" className="delete-action" onClick={() => removeSystem(selectedSystem.id)}><Trash2 /> Delete</Button></div>}
+        </aside>
+
+        <footer className="editor-statusbar"><span><i className="status-light" />{status}</span><span className="status-help">Arrow tips touch the following bracket · Esc cancels a relation tool · ⌘/Ctrl+S saves</span><span>SVG conventions v4</span></footer>
+      </main>
+    </TooltipProvider>
+  );
+}
