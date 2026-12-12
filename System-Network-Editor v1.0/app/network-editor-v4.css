@@ -177,7 +177,19 @@
 .sn-toolbar-color span { position: absolute; left: 8px; width: 12px; height: 12px; border: 1px solid #a1adaf; border-radius: 2px; pointer-events: none; }
 .sn-toolbar-color select { width: 94px; padding-left: 25px; }
 
-@media (max-width: 1560px) {
+.sn-zoom-input {
+  width: 54px;
+  height: 28px;
+  padding: 0 3px;
+  border: 1px solid #657479;
+  border-radius: 4px;
+  background: #29363c;
+  color: #f6f3eb;
+  font: 11px var(--font-mono);
+  text-align: center;
+}
+
+@media (max-width: 1740px) {
   .editor-shell.sn-editor-shell { grid-template-rows: 100px minmax(0, 1fr) 28px; }
   .sn-editor-shell .editor-toolbar { flex-wrap: wrap; align-content: center; row-gap: 4px; }
   .sn-text-toolbar { order: 1; flex-basis: 100%; padding: 6px 0 0; border-top: 1px solid #445055; }
@@ -265,13 +277,13 @@
 
 .sn-realization-label {
   fill: #111;
-  cursor: pointer;
 }
 
 .sn-realization-arrow { stroke-width: 1.2; pointer-events: none; }
-.sn-realization-rule .sn-realization-arrow { pointer-events: stroke; cursor: pointer; }
 .sn-rule-selectable { cursor: pointer; }
-.sn-rule-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+.sn-statement-drag { cursor: grab; }
+.sn-statement-drag:active { cursor: grabbing; }
+.sn-statement-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; }
 .sn-rule-selected-dot { fill: #2d647d; pointer-events: none; }
 .sn-label-adjuster .position-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .sn-statement-editor { margin: 11px 0; padding: 9px; border: 1px solid #d9d4c9; border-radius: 5px; background: white; }

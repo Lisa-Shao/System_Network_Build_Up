@@ -10,6 +10,7 @@ import {
   type WheelEvent,
 } from "react";
 import {
+  BookOpen,
   Braces,
   Copy,
   Download,
@@ -58,6 +59,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { Switch } from "@/components/ui/switch";
+import { drawingPdf } from "./drawing-pdf";
 import {
   DEFAULT_PROJECT,
   LEGACY_STORAGE_KEY,
@@ -110,6 +112,17 @@ type LabelRef = {
   kind: "entry" | "feature" | "name";
   key: string;
 };
+
+type StatementTarget = { ruleId: string } | { systemId: string; featureId: string; statementId: string };
+
+const USER_GUIDE_URL = process.env.NEXT_PUBLIC_SYSTEM_NETWORK_USER_GUIDE_URL;
+const SHARED_REALISATION_OPENING = 40;
+
+function findFeatureStatement(project: Project, target: Extract<StatementTarget, { statementId: string }>) {
+  return project.systems.find((system) => system.id === target.systemId)
+    ?.features.find((feature) => feature.id === target.featureId)
+    ?.realizations.find((statement) => statement.id === target.statementId);
+}
 
 type ToolKind = Exclude<RelationKind, "conditional"> | "simultaneity";
 type InitialKind = "basic" | "simultaneity" | "slanted" | "simul-delicacy";
@@ -213,6 +226,36 @@ function downloadBlob(blob: Blob, filename: string) {
   anchor.download = filename;
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+async function renderDrawing(markup: string, width: number, height: number, resolution: number) {
+  const url = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml;charset=utf-8" }));
+  try {
+    const image = new Image();
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("The SVG could not be rendered"));
+      image.src = url;
+    });
+    const scale = Math.min(resolution, 8192 / Math.max(width, height), Math.sqrt(16_000_000 / (width * height)));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.floor(width * scale));
+    canvas.height = Math.max(1, Math.floor(height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Canvas is unavailable");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function encodeDrawing(canvas: HTMLCanvasElement, mime: string) {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("The drawing could not be encoded")), mime, 0.99);
+  });
 }
 
 function safeFilename(name: string) {
@@ -528,31 +571,43 @@ function RelationSvg({ relation, project, fanouts, selected, onSelect, onDragRou
   return null;
 }
 
-function RealizationRuleSvg({ rule, project, selected, onSelect }: { rule: RealizationRule; project: Project; selected: boolean; onSelect: () => void }) {
+function RealizationRuleSvg({ rule, project, selected, onSelect, onDrag }: {
+  rule: RealizationRule;
+  project: Project;
+  selected: boolean;
+  onSelect: () => void;
+  onDrag: (event: ReactPointerEvent<SVGGElement>) => void;
+}) {
   const sources = rule.sources.map((anchor) => resolveAnchor(project, anchor)).filter((point): point is Point => Boolean(point)).sort((a, b) => a.y - b.y);
   if (sources.length < 2) return null;
   const x = rule.position.x;
   const y = rule.position.y;
-  const opening = rule.opening ?? 64;
+  const opening = rule.opening ?? SHARED_REALISATION_OPENING;
   const top = y - opening / 2;
   const bottom = y + opening / 2;
   const start = { x: x + 20 + (rule.statement.offset?.x ?? 0), y: y + (rule.statement.offset?.y ?? 0) };
   const end = { x: start.x + (rule.statement.dx ?? 12), y: start.y + (rule.statement.dy ?? 12) };
-  return <g className={`sn-realization-rule ${selected ? "is-selected" : ""}`}>
+  const junctionPath = rule.logic === "all" ? shallowBracePath(x - 14, top, bottom, 1)
+    : `M ${x - 24} ${top} H ${x - 14} V ${bottom} H ${x - 24}`;
+  const arrowPath = `M ${x + (rule.logic === "all" ? 4 : -14)} ${y} L ${start.x} ${start.y} L ${end.x} ${end.y}`;
+  return <g className={`sn-realization-rule ${selected ? "is-selected" : ""}`} data-rule-id={rule.id}>
     {sources.map((source, index) => {
       const attachY = top + 12 + index * ((opening - 24) / (sources.length - 1));
-      const destination = { x: x - 12, y: attachY };
+      const destination = { x: x - (rule.logic === "all" ? 6 : 14), y: attachY };
       const path = rule.logic === "all" || rule.routing === "angled"
         ? `M ${source.x} ${source.y} L ${destination.x} ${destination.y}`
         : orthogonalPath(source, destination, index);
-      return <path key={index} d={path} className="sn-line sn-rule-selectable" onClick={(event) => { event.stopPropagation(); onSelect(); }} />;
+      return <path key={index} d={path} className="sn-line sn-rule-source sn-rule-selectable" strokeDasharray="4 3"
+        onClick={(event) => { event.stopPropagation(); onSelect(); }} />;
     })}
-    {rule.logic === "all" ? <path d={shallowBracePath(x - 14, top, bottom, 1)} className="sn-line sn-brace sn-rule-selectable" onClick={(event) => { event.stopPropagation(); onSelect(); }} />
-      : <path d={`M ${x - 24} ${top} H ${x - 14} V ${bottom} H ${x - 24}`} className="sn-line sn-square-junction sn-rule-selectable" onClick={(event) => { event.stopPropagation(); onSelect(); }} />}
-    <path d={`M ${x + (rule.logic === "all" ? 4 : -14)} ${y} L ${start.x} ${start.y} L ${end.x} ${end.y}`} className="sn-line sn-realization-arrow sn-rule-selectable" markerEnd="url(#sn-realization-arrowhead)" onClick={(event) => { event.stopPropagation(); onSelect(); }} />
-    <path d={`M ${x + (rule.logic === "all" ? 4 : -14)} ${y} L ${start.x} ${start.y} L ${end.x} ${end.y}`} className="sn-rule-hit" onClick={(event) => { event.stopPropagation(); onSelect(); }} />
-    <text x={end.x + 3} y={end.y} dominantBaseline="text-after-edge" className="sn-realization-label" style={{ ...labelSvgStyle(project.typography, sharedStatementStyle(project, rule)), fill: rule.statement.color ?? project.typography.color }} onClick={(event) => { event.stopPropagation(); onSelect(); }}>{rule.statement.operand}</text>
-    {selected && <circle cx={x} cy={y} r="5" className="sn-rule-selected-dot" />}
+    <g className="sn-statement-drag" onPointerDown={onDrag} onClick={(event) => { event.stopPropagation(); onSelect(); }}>
+      <path d={junctionPath} className={`sn-line ${rule.logic === "all" ? "sn-brace" : "sn-square-junction"}`} />
+      <path d={junctionPath} className="sn-statement-hit" />
+      <path d={arrowPath} className="sn-line sn-realization-arrow" markerEnd="url(#sn-realization-arrowhead)" />
+      <path d={arrowPath} className="sn-statement-hit" />
+      <text x={end.x + 3} y={end.y} dominantBaseline="text-after-edge" className="sn-realization-label" style={{ ...labelSvgStyle(project.typography, sharedStatementStyle(project, rule)), fill: rule.statement.color ?? project.typography.color }}>{rule.statement.operand}</text>
+      {selected && <circle cx={x} cy={y} r="5" className="sn-rule-selected-dot" />}
+    </g>
   </g>;
 }
 
@@ -654,6 +709,7 @@ type SystemDiagramProps = {
   onSystemClick: (systemId: string) => void;
   onSystemDragStart: (event: ReactPointerEvent<SVGGElement>, system: SystemNode) => void;
   onFeatureClick: (systemId: string, featureId: string, statementId?: string) => void;
+  onStatementDrag: (event: ReactPointerEvent<SVGGElement>, target: StatementTarget) => void;
   onAnchorClick: (anchor: AnchorRef) => void;
   onEntryTargetClick: (systemId: string) => void;
   onLabelClick: (label: LabelRef) => void;
@@ -675,6 +731,7 @@ function SystemDiagram({
   onSystemClick,
   onSystemDragStart,
   onFeatureClick,
+  onStatementDrag,
   onAnchorClick,
   onEntryTargetClick,
   onLabelClick,
@@ -846,9 +903,13 @@ function SystemDiagram({
             </text>}
             {feature.realizations.map((statement, index) => {
               const geometry = realizationGeometry(system, feature, statement, index, typography);
-              return <g key={statement.id}>
-                <path d={`M ${geometry.start.x} ${geometry.start.y} L ${geometry.end.x} ${geometry.end.y}`} className="sn-line sn-realization-arrow" markerEnd="url(#sn-realization-arrowhead)" />
-                <text x={geometry.text.x} y={geometry.text.y} dominantBaseline="text-after-edge" className="sn-realization-label" data-text-label="true" style={{ ...labelSvgStyle(typography, feature.textStyle), fill: statement.color ?? typography.color }} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onFeatureClick(system.id, feature.id, statement.id); }}>{statement.operand}</text>
+              const arrowPath = `M ${geometry.start.x} ${geometry.start.y} L ${geometry.end.x} ${geometry.end.y}`;
+              return <g key={statement.id} className="sn-feature-realisation sn-statement-drag"
+                onPointerDown={(event) => onStatementDrag(event, { systemId: system.id, featureId: feature.id, statementId: statement.id })}
+                onClick={(event) => { event.stopPropagation(); onFeatureClick(system.id, feature.id, statement.id); }}>
+                <path d={arrowPath} className="sn-line sn-realization-arrow" markerEnd="url(#sn-realization-arrowhead)" />
+                <path d={arrowPath} className="sn-statement-hit" />
+                <text x={geometry.text.x} y={geometry.text.y} dominantBaseline="text-after-edge" className="sn-realization-label" style={{ ...labelSvgStyle(typography, feature.textStyle), fill: statement.color ?? typography.color }}>{statement.operand}</text>
               </g>;
             })}
             {showAnchor && (
@@ -1246,6 +1307,90 @@ export function SystemNetworkEditorV4() {
     });
   }, [commit, selectedRealizationRuleId]);
 
+  const selectSharedRealisation = useCallback((ruleId: string) => {
+    setSelectedRealizationRuleId(ruleId);
+    setSelectedSystemId(null);
+    setSelectedGroupId(null);
+    setSelectedRelationId(null);
+    setSelectedFeatureId(null);
+    setSelectedLabel(null);
+  }, []);
+
+  const startStatementDrag = useCallback((event: ReactPointerEvent<SVGGElement>, target: StatementTarget) => {
+    event.stopPropagation();
+    if (event.button !== 0 || !event.isPrimary || tool) return;
+    event.preventDefault();
+    const before = projectRef.current;
+    let origin: Point;
+    if ("ruleId" in target) {
+      const rule = before.realizationRules.find((item) => item.id === target.ruleId);
+      if (!rule) return;
+      origin = rule.position;
+      selectSharedRealisation(rule.id);
+    } else {
+      const statement = findFeatureStatement(before, target);
+      if (!statement) return;
+      origin = statement.offset ?? { x: 0, y: 0 };
+      setSelectedSystemId(target.systemId);
+      setSelectedGroupId(null);
+      setSelectedRelationId(null);
+      setSelectedRealizationRuleId(null);
+      setSelectedFeatureId(target.featureId);
+      setSelectedStatementId(target.statementId);
+      setSelectedLabel({ systemId: target.systemId, kind: "feature", key: target.featureId });
+    }
+
+    const pointerId = event.pointerId;
+    const start = { x: event.clientX, y: event.clientY };
+    const zoom = viewRef.current.zoom;
+    const handle = event.currentTarget;
+    handle.setPointerCapture(pointerId);
+    let moved = false;
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const dx = moveEvent.clientX - start.x;
+      const dy = moveEvent.clientY - start.y;
+      if (!moved && Math.hypot(dx, dy) < 3) return;
+      moved = true;
+      const next = { x: origin.x + dx / zoom, y: origin.y + dy / zoom };
+      updateLive((draft) => {
+        if ("ruleId" in target) {
+          const rule = draft.realizationRules.find((item) => item.id === target.ruleId);
+          if (rule) rule.position = next;
+        } else {
+          const statement = findFeatureStatement(draft, target);
+          if (statement) statement.offset = next;
+        }
+      });
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      onMove(upEvent);
+      cleanup();
+      if (!moved) return;
+      updateLive((draft) => { draft.modified = new Date().toISOString(); });
+      setHistory((items) => [...items, before].slice(-100));
+      setFuture([]);
+      setMergeSelection([]);
+    };
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId !== pointerId) return;
+      cleanup();
+      if (moved) {
+        projectRef.current = before;
+        setProject(before);
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  }, [selectSharedRealisation, tool, updateLive]);
+
   const updateTextFormatting = (updates: Pick<LabelStyle, "fontFamily" | "fontSize" | "color" | "fontWeight">) => {
     if (selectedStatement) {
       if ("color" in updates) {
@@ -1280,19 +1425,26 @@ export function SystemNetworkEditorV4() {
     const points = realizationSources.map((anchor) => resolveAnchor(projectRef.current, anchor));
     if (points.some((point) => !point)) return announce("A selected feature is no longer available");
     const valid = points as Point[];
+    const x = Math.max(...valid.map((point) => point.x)) + 95;
+    let y = valid.reduce((sum, point) => sum + point.y, 0) / valid.length;
+    const neighbours = projectRef.current.realizationRules
+      .filter((rule) => Math.abs(rule.position.x - x) < 140)
+      .toSorted((left, right) => left.position.y - right.position.y);
+    for (const neighbour of neighbours) {
+      const clearance = (SHARED_REALISATION_OPENING + (neighbour.opening ?? SHARED_REALISATION_OPENING)) / 2 + 14;
+      if (Math.abs(neighbour.position.y - y) < clearance) y = neighbour.position.y + clearance;
+    }
     const rule: RealizationRule = {
       id: makeId("realization-rule"), sources: [...realizationSources], logic: realizationLogic,
-      position: { x: Math.max(...valid.map((point) => point.x)) + 95, y: valid.reduce((sum, point) => sum + point.y, 0) / valid.length },
+      position: { x, y },
       statement: { id: makeId("realization"), operator: "+", operand: realizationOperand.trim() },
     };
     commit((draft) => { draft.realizationRules ??= []; draft.realizationRules.push(rule); });
-    setSelectedRealizationRuleId(rule.id);
-    setSelectedSystemId(null);
-    setSelectedFeatureId(null);
+    selectSharedRealisation(rule.id);
     setRealizationSources([]);
     setRealizationOperand("");
     announce("Shared realisation created");
-  }, [announce, commit, realizationSources, realizationLogic, realizationOperand]);
+  }, [announce, commit, realizationSources, realizationLogic, realizationOperand, selectSharedRealisation]);
 
   const updateSelectedLabelStyle = useCallback((updater: (style: LabelStyle) => void) => {
     if (!selectedLabel) return;
@@ -1646,12 +1798,28 @@ export function SystemNetworkEditorV4() {
     });
   }, [updateLive]);
 
+  const setZoom = useCallback((requested: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas || !Number.isFinite(requested)) return;
+    const zoom = Math.max(0.25, Math.min(3, requested));
+    if (zoom === projectRef.current.view.zoom) return;
+    const centre = { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 };
+    updateLive((draft) => {
+      const ratio = zoom / draft.view.zoom;
+      draft.view.offset = {
+        x: centre.x - (centre.x - draft.view.offset.x) * ratio,
+        y: centre.y - (centre.y - draft.view.offset.y) * ratio,
+      };
+      draft.view.zoom = zoom;
+    });
+  }, [updateLive]);
+
   const drawingBounds = useCallback(() => {
     const bounds = projectBounds(projectRef.current);
     let left = bounds.x, top = bounds.y;
     let right = left + bounds.width, bottom = top + bounds.height;
-    svgRef.current?.querySelectorAll<SVGTextElement>(".sn-system-name").forEach((name) => {
-      const box = name.getBBox();
+    svgRef.current?.querySelectorAll<SVGGraphicsElement>(".sn-system-name,.sn-statement-drag").forEach((element) => {
+      const box = element.getBBox();
       left = Math.min(left, box.x - 12);
       top = Math.min(top, box.y - 12);
       right = Math.max(right, box.x + box.width + 12);
@@ -1722,7 +1890,7 @@ export function SystemNetworkEditorV4() {
   const prepareSvg = useCallback(() => {
     if (!svgRef.current || !projectRef.current.systems.length) return null;
     const clone = svgRef.current.cloneNode(true) as SVGSVGElement;
-    clone.querySelectorAll(".sn-canvas-background,.sn-selection-box,.sn-group-hit,.sn-system-hit,.sn-system-selection,.sn-feature-selection,.sn-text-selection,.sn-anchor,.sn-entry-target,.sn-route-handle,.sn-recursive-hit,.sn-rule-hit,.sn-rule-selected-dot").forEach((element) => element.remove());
+    clone.querySelectorAll(".sn-canvas-background,.sn-selection-box,.sn-group-hit,.sn-system-hit,.sn-system-selection,.sn-feature-selection,.sn-text-selection,.sn-anchor,.sn-entry-target,.sn-route-handle,.sn-recursive-hit,.sn-statement-hit,.sn-rule-selected-dot").forEach((element) => element.remove());
     clone.querySelectorAll(".simultaneity-group.is-selected").forEach((element) => element.classList.remove("is-selected"));
     clone.querySelector(".sn-canvas-viewport")?.removeAttribute("transform");
     const bounds = drawingBounds();
@@ -1733,40 +1901,30 @@ export function SystemNetworkEditorV4() {
     const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
     style.textContent = `.sn-line{fill:none;stroke:#111;stroke-width:1.35;stroke-linecap:round;stroke-linejoin:round}.sn-square-bracket,.sn-square-junction{stroke-linecap:butt;stroke-linejoin:miter}.sn-arrow{marker-end:url(#sn-arrowhead)}.sn-label{fill:#111}.sn-system-name{fill:#555;letter-spacing:.08em;font-variant:small-caps}.sn-realization-label{fill:#111}.sn-realization-arrow{stroke-width:1.2}`;
     clone.insertBefore(style, clone.firstChild);
-    return new XMLSerializer().serializeToString(clone);
+    return { markup: new XMLSerializer().serializeToString(clone), bounds };
   }, [drawingBounds]);
 
   const exportSvg = useCallback(() => {
-    const markup = prepareSvg();
-    if (!markup) return announce("Add a system before exporting");
-    downloadBlob(new Blob([markup], { type: "image/svg+xml;charset=utf-8" }), `${safeFilename(projectRef.current.name)}.svg`);
+    const drawing = prepareSvg();
+    if (!drawing) return announce("Add a system before exporting");
+    downloadBlob(new Blob([drawing.markup], { type: "image/svg+xml;charset=utf-8" }), `${safeFilename(projectRef.current.name)}.svg`);
     announce("SVG exported");
   }, [announce, prepareSvg]);
 
-  const exportPng = useCallback(() => {
-    const markup = prepareSvg();
-    if (!markup) return announce("Add a system before exporting");
-    const bounds = drawingBounds();
-    const url = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml;charset=utf-8" }));
-    const image = new Image();
-    image.onload = () => {
-      const scale = 2;
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.ceil(bounds.width * scale);
-      canvas.height = Math.ceil(bounds.height * scale);
-      const context = canvas.getContext("2d");
-      if (!context) return;
-      context.fillStyle = "#ffffff";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      canvas.toBlob((blob) => {
-        if (blob) downloadBlob(blob, `${safeFilename(projectRef.current.name)}.png`);
-        URL.revokeObjectURL(url);
-        announce("PNG exported");
-      }, "image/png");
-    };
-    image.src = url;
-  }, [announce, drawingBounds, prepareSvg]);
+  const exportRenderedDrawing = useCallback(async (format: "PNG" | "PDF") => {
+    const drawing = prepareSvg();
+    if (!drawing) return announce("Add a system before exporting");
+    const filename = `${safeFilename(projectRef.current.name)}.${format.toLowerCase()}`;
+    try {
+      const canvas = await renderDrawing(drawing.markup, Math.ceil(drawing.bounds.width), Math.ceil(drawing.bounds.height), format === "PDF" ? 3 : 2);
+      const blob = await encodeDrawing(canvas, format === "PDF" ? "image/jpeg" : "image/png");
+      const file = format === "PDF" ? drawingPdf(await blob.arrayBuffer(), canvas, drawing.bounds) : blob;
+      downloadBlob(file, filename);
+      announce(`${format} exported`);
+    } catch {
+      announce(`Could not export ${format}`);
+    }
+  }, [announce, prepareSvg]);
 
   const resetProject = useCallback(() => {
     const next = cloneProject(DEFAULT_PROJECT);
@@ -1873,7 +2031,7 @@ export function SystemNetworkEditorV4() {
         <header className="editor-toolbar">
           <div className="brand-lockup" aria-label="System Network Editor">
             <span className="brand-mark" aria-hidden="true"><span>→</span><b>[</b></span>
-            <div><span className="brand-title">System Network</span><span className="brand-subtitle">Conventions editor</span></div>
+            <div><span className="brand-title">System Network Editor</span></div>
           </div>
           <input className="project-title-input" value={project.name} onChange={(event) => commit((draft) => { draft.name = event.target.value; })} aria-label="Project name" />
           <TextFormatting scope={formatScope} targetKey={formatKey} typography={project.typography} style={textStyle}
@@ -1905,12 +2063,47 @@ export function SystemNetworkEditorV4() {
             <ToolButton label="Redo" onClick={redo} disabled={!future.length}><Redo2 /></ToolButton>
             <ToolButton label="Auto center (keep layout and zoom)" onClick={centerView}><Grid2X2 /></ToolButton>
             <ToolButton label="Fit view" onClick={fitView}><Maximize2 /></ToolButton>
-            <ToolButton label="Zoom out" onClick={() => updateLive((draft) => { draft.view.zoom = Math.max(0.25, draft.view.zoom * 0.85); })}><ZoomOut /></ToolButton>
-            <span className="zoom-readout">{Math.round(project.view.zoom * 100)}%</span>
-            <ToolButton label="Zoom in" onClick={() => updateLive((draft) => { draft.view.zoom = Math.min(3, draft.view.zoom * 1.18); })}><ZoomIn /></ToolButton>
+            <ToolButton label="Zoom out" onClick={() => setZoom(project.view.zoom * 0.85)}><ZoomOut /></ToolButton>
+            <input className="sn-zoom-input" key={project.view.zoom} inputMode="decimal"
+              aria-label="Zoom percentage" title="Zoom percentage (25–300%)"
+              defaultValue={`${Math.round(project.view.zoom * 100)}%`}
+              onFocus={(event) => event.currentTarget.select()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+                if (event.key === "Escape") {
+                  event.currentTarget.value = `${Math.round(project.view.zoom * 100)}%`;
+                  event.currentTarget.blur();
+                }
+              }}
+              onBlur={(event) => {
+                const input = event.currentTarget;
+                const percentage = input.value.trim().replace(/\s*%$/, "");
+                const shown = Math.round(project.view.zoom * 100);
+                if (/^\d+(?:\.\d+)?$/.test(percentage) && Number(percentage) !== shown) setZoom(Number(percentage) / 100);
+                input.value = `${shown}%`;
+              }} />
+            <ToolButton label="Zoom in" onClick={() => setZoom(project.view.zoom * 1.18)}><ZoomIn /></ToolButton>
           </div>
           <div className="toolbar-spacer" />
-          <div className="export-group"><Button variant="outline" size="sm" onClick={exportPng}><Download /> PNG</Button><Button size="sm" onClick={exportSvg}><Download /> SVG</Button></div>
+          {USER_GUIDE_URL ? (
+            <Button variant="ghost" size="sm" asChild><a href={USER_GUIDE_URL} download><BookOpen /> How to use</a></Button>
+          ) : (
+            <AlertDialog>
+              <AlertDialogTrigger asChild><Button variant="ghost" size="sm"><BookOpen /> How to use</Button></AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>How to use</AlertDialogTitle>
+                  <AlertDialogDescription>The user guide is being prepared.</AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter><AlertDialogCancel>Close</AlertDialogCancel></AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          )}
+          <div className="export-group">
+            <Button variant="outline" size="sm" onClick={() => exportRenderedDrawing("PNG")}><Download /> PNG</Button>
+            <Button variant="outline" size="sm" onClick={() => exportRenderedDrawing("PDF")}><Download /> PDF</Button>
+            <Button size="sm" onClick={exportSvg}><Download /> SVG</Button>
+          </div>
         </header>
 
         <aside className="template-panel" aria-label="Systemic conventions">
@@ -2016,7 +2209,8 @@ export function SystemNetworkEditorV4() {
                 selected={selectedRelationId === relation.id}
                 onSelect={(id) => { setSelectedRelationId(id); setSelectedRealizationRuleId(null); setSelectedSystemId(relation.target.systemId); setSelectedFeatureId(null); setSelectedLabel(null); }}
                 onDragRoute={startRecursiveRouteDrag} />)}
-              {(project.realizationRules ?? []).map((rule) => <RealizationRuleSvg key={rule.id} rule={rule} project={project} selected={selectedRealizationRuleId === rule.id} onSelect={() => { setSelectedRealizationRuleId(rule.id); setSelectedSystemId(null); setSelectedGroupId(null); setSelectedRelationId(null); setSelectedFeatureId(null); setSelectedLabel(null); }} />)}
+              {(project.realizationRules ?? []).map((rule) => <RealizationRuleSvg key={rule.id} rule={rule} project={project} selected={selectedRealizationRuleId === rule.id}
+                onSelect={() => selectSharedRealisation(rule.id)} onDrag={(event) => startStatementDrag(event, { ruleId: rule.id })} />)}
               {project.systems.map((system) => (
                 <SystemDiagram
                   key={system.id}
@@ -2034,6 +2228,7 @@ export function SystemNetworkEditorV4() {
                   sourceAnchors={tool?.anchors ?? []}
                   onSystemClick={handleSystemClick}
                   onSystemDragStart={startSystemDrag}
+                  onStatementDrag={startStatementDrag}
                   onFeatureClick={(systemId, featureId, statementId) => {
                     setSelectedGroupId(null);
                     setSelectedRelationId(null);
@@ -2078,7 +2273,7 @@ export function SystemNetworkEditorV4() {
             <Button size="sm" onClick={() => finishGrouping(mergeSelection, undefined, true)}>Merge into simultaneous system</Button>
             <Button size="sm" variant="outline" onClick={() => setMergeSelection([])}>Cancel</Button>
           </div>}
-          <div className="canvas-note"><span className="canvas-note-dot" />{tool ? toolInstruction(tool) : "Drag empty paper to select · Drag a selected group to move it · Shift-drag to pan"}</div>
+          {tool && <div className="canvas-note"><span className="canvas-note-dot" />{toolInstruction(tool)}</div>}
           <div className="canvas-coordinates">{project.systems.length} systems · {project.relations.length} relations</div>
         </section>
 
@@ -2097,11 +2292,12 @@ export function SystemNetworkEditorV4() {
               <div className="sn-statement-geometry">
                 <label>Entry X<input type="number" value={selectedRealizationRule.position.x} onChange={(event) => updateRealizationRule((rule) => { rule.position.x = Number(event.target.value) || 0; })} /></label>
                 <label>Entry Y<input type="number" value={selectedRealizationRule.position.y} onChange={(event) => updateRealizationRule((rule) => { rule.position.y = Number(event.target.value) || 0; })} /></label>
-                <label>Opening<input type="number" min="24" max="180" value={selectedRealizationRule.opening ?? 64} onChange={(event) => updateRealizationRule((rule) => { rule.opening = Math.max(24, Math.min(180, Number(event.target.value) || 64)); })} /></label>
+                <label>Opening<input type="number" min="24" max="180" value={selectedRealizationRule.opening ?? SHARED_REALISATION_OPENING} onChange={(event) => updateRealizationRule((rule) => { rule.opening = Math.max(24, Math.min(180, Number(event.target.value) || SHARED_REALISATION_OPENING)); })} /></label>
               </div>
             </section>
             <section className="property-section">
               <div className="property-section-title"><span>02</span> Realisation statement</div>
+              <p className="empty-property">Drag the brace, arrow or text on the canvas to reposition the statement.</p>
               <label className="field-label">Statement text<input className="field-input" value={selectedRealizationRule.statement.operand} onChange={(event) => updateRealizationRule((rule) => { rule.statement.operand = event.target.value; })} /></label>
               <div className="sn-statement-geometry">
                 <label>Start X<input type="number" value={selectedRealizationRule.statement.offset?.x ?? 0} onChange={(event) => updateRealizationRule((rule) => { rule.statement.offset = { x: Number(event.target.value) || 0, y: rule.statement.offset?.y ?? 0 }; })} /></label>
@@ -2394,7 +2590,7 @@ export function SystemNetworkEditorV4() {
                 {selectedFeature ? (
                   <>
                     <p className="selected-feature-note">Statements for <strong>{selectedFeature.label}</strong></p>
-                    <p className="empty-property">Each statement has a diagonal arrow. Adjust its start position and horizontal run / vertical drop below.</p>
+                    <p className="empty-property">Drag an arrow or its text on the canvas. Use these fields for precise adjustments.</p>
                     <div className="realization-editor-list">
                       {selectedFeature.realizations.map((statement) => (
                         <div className="sn-statement-editor" key={statement.id}><div className="realization-editor-row sn-statement-text-row">
@@ -2462,7 +2658,7 @@ export function SystemNetworkEditorV4() {
           {selectedSystem && !selectedRelation && !selectedFeature && <div className="property-actions"><Button variant="outline" size="sm" onClick={() => duplicateSystem(selectedSystem.id)}><Copy /> Duplicate</Button><Button variant="ghost" size="sm" className="delete-action" onClick={() => removeSystem(selectedSystem.id)}><Trash2 /> Delete</Button></div>}
         </aside>
 
-        <footer className="editor-statusbar"><span><i className="status-light" />{status}</span><span className="status-help">Arrow tips touch the following bracket · Esc cancels a relation tool · ⌘/Ctrl+S saves</span><span>SVG conventions v4</span></footer>
+        <footer className="editor-statusbar"><span><i className="status-light" />{status}</span><span className="status-help">Esc cancels a relation tool · ⌘/Ctrl+S saves</span><span>SVG conventions v5</span></footer>
       </main>
     </TooltipProvider>
   );
