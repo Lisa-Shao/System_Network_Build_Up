@@ -6,6 +6,7 @@ export type Operator = "+" | "()" | "^" | "/" | ":";
 
 export type LabelStyle = {
   offset?: Point;
+  fontFamily?: FontFamily;
   fontSize?: number;
   fontWeight?: 400 | 600 | 700;
   fontStyle?: FontStyle;
@@ -16,6 +17,7 @@ export type Typography = {
   fontFamily: FontFamily;
   fontSize: number;
   fontWeight: 400 | 600 | 700;
+  color?: string;
   showSystemNames: boolean;
 };
 
@@ -96,6 +98,7 @@ export type SimultaneityGroup = {
   /** Name of the shared initial system, distinct from its entry condition. */
   name?: string;
   showName?: boolean;
+  nameTextStyle?: LabelStyle;
   systemIds: string[];
   entrySource?: AnchorRef;
   /** Logical entry shared by the whole group rather than a child system. */
@@ -216,12 +219,16 @@ export function labelOffset(style?: LabelStyle): Point {
 
 export function labelSvgStyle(typography: Typography, style?: LabelStyle) {
   return {
-    fontFamily: typography.fontFamily,
+    fontFamily: style?.fontFamily ?? typography.fontFamily,
     fontSize: style?.fontSize ?? typography.fontSize,
     fontWeight: style?.fontWeight ?? typography.fontWeight,
     fontStyle: style?.fontStyle ?? "normal",
-    fill: style?.color,
+    fill: style?.color ?? typography.color,
   };
+}
+
+export function systemNameFontSize(typography: Typography, style?: LabelStyle) {
+  return style?.fontSize ?? Math.max(11, typography.fontSize - 5);
 }
 
 export function approximateTextWidth(text: string, fontSize: number) {
