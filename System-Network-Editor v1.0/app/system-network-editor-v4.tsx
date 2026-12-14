@@ -2093,7 +2093,7 @@ export function SystemNetworkEditorV4() {
               <AlertDialogContent>
                 <AlertDialogHeader>
                   <AlertDialogTitle>How to use</AlertDialogTitle>
-                  <AlertDialogDescription>The user guide is being prepared.</AlertDialogDescription>
+                  <AlertDialogDescription>The user guide will be available on 15 December. If you have any suggestions, please email me at 202309057@uibe.edu.cn or shaoxinyi946@gmail.com</AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter><AlertDialogCancel>Close</AlertDialogCancel></AlertDialogFooter>
               </AlertDialogContent>
