@@ -21,7 +21,7 @@ export type Typography = {
   showSystemNames: boolean;
 };
 
-export type Realization = {
+export type Realization = LabelStyle & {
   id: string;
   operator: Operator;
   operand: string;
@@ -34,6 +34,7 @@ export type Realization = {
 };
 
 export type Feature = {
+  locked?: boolean;
   id: string;
   label: string;
   /** Optional feature superscript, such as I or T. */
@@ -45,6 +46,7 @@ export type Feature = {
 };
 
 export type SystemNode = {
+  entryStatement?: Realization;
   id: string;
   /** The graphical convention of this system; absent on older projects means delicacy. */
   kind?: "delicacy" | "slanted" | "simul-delicacy";
@@ -92,6 +94,8 @@ export type Relation = {
 };
 
 export type SimultaneityGroup = {
+  braceX?: number;
+  entryStatement?: Realization;
   id: string;
   label: string;
   entryIsJunction?: boolean;
@@ -117,7 +121,10 @@ export type RealizationRule = {
   statement: Realization;
 };
 
+export type Example = { id: string; position: Point; text: string; style: LabelStyle };
+
 export type Project = {
+  examples?: Example[];
   version: 4;
   name: string;
   systems: SystemNode[];
@@ -199,7 +206,8 @@ export function nodeHeight(system: SystemNode) {
 
 export function effectiveFeatureSpacing(system: SystemNode) {
   const contentMinimum = Math.max(42, ...system.features.map((feature) =>
-    (feature.textStyle?.fontSize ?? 17) + Math.max(21, feature.realizations.length * 22 + 10)));
+    (feature.textStyle?.fontSize ?? 17) * (1 + 1.2 * (feature.label.split("\n").length - 1))
+    + Math.max(21, statementHeight(feature, feature.realizations.length, 17) + 10)));
   return Math.max(contentMinimum, system.featureSpacing ?? 52);
 }
 
@@ -232,7 +240,7 @@ export function systemNameFontSize(typography: Typography, style?: LabelStyle) {
 }
 
 export function approximateTextWidth(text: string, fontSize: number) {
-  return Math.max(18, Array.from(text || "feature").length * fontSize * 0.56);
+  return Math.max(18, Math.max(...(text || "feature").split("\n").map(line => Array.from(line).length)) * fontSize * 0.56);
 }
 
 export function featureLabelPoint(system: SystemNode, feature: Feature, typography: Typography): Point {
@@ -255,10 +263,16 @@ export function featureOutputPoint(system: SystemNode, feature: Feature, typogra
   };
 }
 
+function statementHeight(feature: Feature, count: number, defaultSize: number) {
+  return feature.realizations.slice(0, count).reduce((total, item) =>
+    total + Math.max(22, (item.fontSize ?? feature.textStyle?.fontSize ?? defaultSize) * 1.2 * item.operand.split("\n").length + 3), 0);
+}
+
 export function realizationGeometry(system: SystemNode, feature: Feature, statement: Realization, index: number, typography: Typography) {
   const output = featureOutputPoint(system, feature, typography);
-  const start = { x: output.x + 2 + (statement.offset?.x ?? 0), y: featureY(system, feature.id) + 2 + index * 22 + (statement.offset?.y ?? 0) };
-  const end = { x: start.x + (statement.dx ?? 12), y: start.y + (statement.dy ?? 12) };
+  const start = { x: output.x + 2 + (statement.offset?.x ?? 0), y: output.y + 2 + (feature.label.split("\n").length - 1) * (feature.textStyle?.fontSize ?? typography.fontSize) * 0.6 + statementHeight(feature, index, typography.fontSize) + (statement.offset?.y ?? 0) };
+  const length = statement.fontSize ? statement.fontSize * 0.75 : 12;
+  const end = { x: start.x + (statement.dx ?? length), y: start.y + (statement.dy ?? length) };
   return { start, end, text: { x: end.x + 3, y: end.y } };
 }
 
@@ -296,6 +310,12 @@ export function entrySourcePoint(system: SystemNode, id: string, typography: Typ
     y: systemCentreY(system) + (index - (sources.length - 1) / 2) * 48 };
 }
 
+export function bracePosition(group: SimultaneityGroup, project: Project) {
+  if (group.braceX != null) return group.braceX;
+  const members = project.systems.filter(item => group.systemIds.includes(item.id));
+  return Math.min(...members.map(item => item.position.x)) - 52;
+}
+
 export function resolveAnchor(project: Project, anchor: AnchorRef, input = false): Point | null {
   if (anchor.kind === "group-entry-feature") {
     const group = project.groups.find((item) => item.id === anchor.systemId);
@@ -303,7 +323,7 @@ export function resolveAnchor(project: Project, anchor: AnchorRef, input = false
     const index = sources?.findIndex((item) => item.id === anchor.key) ?? -1;
     const members = group?.systemIds.map((id) => project.systems.find((item) => item.id === id)).filter((item): item is SystemNode => Boolean(item)) ?? [];
     if (!sources || index < 0 || members.length < 2) return null;
-    const x = Math.min(...members.map((item) => item.position.x)) - 52;
+    const x = bracePosition(group!, project);
     const middle = (Math.min(...members.map((item) => item.position.y)) + Math.max(...members.map((item) => item.position.y + nodeHeight(item)))) / 2;
     if (group?.entryLogic === "disjunction") return {
       x: x - 85,
