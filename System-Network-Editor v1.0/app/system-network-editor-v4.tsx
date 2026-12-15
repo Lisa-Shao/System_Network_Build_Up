@@ -142,12 +142,12 @@ const TOOL_META: Array<{
   description: string;
 }> = [
   { kind: "basic", name: "Single System", description: "One entry condition selects two or more features" },
-  { kind: "simultaneity", name: "Simultaneous System", description: "two systems share the same entry condition" },
+  { kind: "simultaneity", name: "Simultaneous System", description: "Two systems share the same entry condition" },
   { kind: "slanted", name: "Slanted System", description: "Clined features shown on a slanted branch" },
   { kind: "simul-delicacy", name: "Combined Selection", description: "Features can be selected separately or together" },
   { kind: "conjunction", name: "Conjunctive Entry", description: "Two features jointly enter a system" },
-  { kind: "disjunction", name: "Disjunctive Entry", description: "Features → right-facing bracket → arrow → system bracket" },
-  { kind: "recursive", name: "Recursive Relation", description: "Connect a feature back to a condition or feature" },
+  { kind: "disjunction", name: "Disjunctive Entry", description: "Only one feature of the two can be selected as entry condition" },
+  { kind: "recursive", name: "Recursive System", description: "Choices can be made more than once" },
 ];
 
 const FONT_FAMILIES: FontFamily[] = ["Arial", "Helvetica", "Times New Roman", "Georgia"];
@@ -298,7 +298,7 @@ function relationLabel(kind: RelationKind) {
     conjunction: "Conjunctive entry",
     disjunction: "Disjunctive entry",
     conditional: "Legacy conditional marking",
-    recursive: "Recursive connection",
+    recursive: "Recursive system",
   }[kind];
 }
 
