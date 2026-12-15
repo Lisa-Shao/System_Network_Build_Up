@@ -118,7 +118,7 @@ type LabelRef = {
 
 type StatementTarget = { ruleId: string } | { systemId: string; featureId: string; statementId: string };
 
-const USER_GUIDE_URL = process.env.NEXT_PUBLIC_SYSTEM_NETWORK_USER_GUIDE_URL;
+const USER_GUIDE_URL = "/quick_ref v1.0.pdf";
 const SHARED_REALISATION_OPENING = 40;
 
 function findFeatureStatement(project: Project, target: Extract<StatementTarget, { statementId: string }>) {
@@ -2460,21 +2460,25 @@ export function SystemNetworkEditorV4() {
             <ToolButton label="Zoom in" onClick={() => setZoom(project.view.zoom * 1.18)}><ZoomIn /></ToolButton>
           </div>
           <div className="toolbar-spacer" />
-          {USER_GUIDE_URL ? (
-            <Button variant="ghost" size="sm" asChild><a href={USER_GUIDE_URL} download><BookOpen /> How to use</a></Button>
-          ) : (
-            <AlertDialog>
-              <AlertDialogTrigger asChild><Button variant="ghost" size="sm"><BookOpen /> How to use</Button></AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>How to use</AlertDialogTitle>
-                  <AlertDialogDescription>The user guide will be available on 15 December. If you have any suggestions, please email me at 202309057@uibe.edu.cn or shaoxinyi946@gmail.com</AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter><AlertDialogCancel>Close</AlertDialogCancel></AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-          )}
-          <div className="export-group">
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button variant="ghost" size="sm"><BookOpen /> How to use</Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>How to use</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Download the quickstart reference.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Close</AlertDialogCancel>
+                <Button asChild>
+                  <a href={USER_GUIDE_URL} download>Download the PDF guide</a>
+                </Button>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
             <Button variant="outline" size="sm" onClick={() => exportRenderedDrawing("PNG")}><Download /> PNG</Button>
             <Button variant="outline" size="sm" onClick={() => exportRenderedDrawing("PDF")}><Download /> PDF</Button>
             <Button size="sm" onClick={exportSvg}><Download /> SVG</Button>
