@@ -2461,8 +2461,7 @@ export function SystemNetworkEditorV4() {
             <ToolButton label="Zoom in" onClick={() => setZoom(project.view.zoom * 1.18)}><ZoomIn /></ToolButton>
           </div>
           <div className="toolbar-spacer" />
-          <<AlertDialog>
-            <AlertDialog>
+          </AlertDialog>
   <AlertDialogTrigger asChild>
     <Button variant="ghost" size="sm">
       <BookOpen /> How to use
@@ -2488,7 +2487,7 @@ export function SystemNetworkEditorV4() {
       </Button>
 
       <Button variant="outline" asChild>
-        <a href={QUICK_REF_URL} download>
+        <a href={QUICK_REFERENCE_URL} download>
           <Download /> Download the Quick Reference
         </a>
       </Button>
