@@ -118,7 +118,8 @@ type LabelRef = {
 
 type StatementTarget = { ruleId: string } | { systemId: string; featureId: string; statementId: string };
 
-const USER_GUIDE_URL = "/quick_ref v1.0.pdf";
+const USER_GUIDE_URL = "/System Network Editor User Manual v1.0.pdf";
+const QUICK_REFERENCE_URL = "/quick_ref v1.0.pdf";
 const SHARED_REALISATION_OPENING = 40;
 
 function findFeatureStatement(project: Project, target: Extract<StatementTarget, { statementId: string }>) {
@@ -2460,25 +2461,52 @@ export function SystemNetworkEditorV4() {
             <ToolButton label="Zoom in" onClick={() => setZoom(project.view.zoom * 1.18)}><ZoomIn /></ToolButton>
           </div>
           <div className="toolbar-spacer" />
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button variant="ghost" size="sm"><BookOpen /> How to use</Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>How to use</AlertDialogTitle>
-                <AlertDialogDescription>
-                  Download the quickstart reference.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Close</AlertDialogCancel>
-                <Button asChild>
-                  <a href={USER_GUIDE_URL} download>Download the PDF guide</a>
-                </Button>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
+          <<AlertDialog>
+            <AlertDialog>
+  <AlertDialogTrigger asChild>
+    <Button variant="ghost" size="sm">
+      <BookOpen /> How to use
+    </Button>
+  </AlertDialogTrigger>
+
+  <AlertDialogContent>
+    <AlertDialogHeader>
+      <AlertDialogTitle>
+        How to use
+      </AlertDialogTitle>
+
+      <AlertDialogDescription>
+        Choose a guide to get started.
+      </AlertDialogDescription>
+    </AlertDialogHeader>
+
+    <div style={{ display: "grid", gap: "12px" }}>
+      <Button asChild>
+        <a href={USER_GUIDE_URL} download>
+          <Download /> Download the User Manual
+        </a>
+      </Button>
+
+      <Button variant="outline" asChild>
+        <a href={QUICK_REF_URL} download>
+          <Download /> Download the Quick Reference
+        </a>
+      </Button>
+
+      <p style={{
+        fontSize: "14px",
+        color: "#737373",
+        marginTop: "4px"
+      }}>
+        Video walkthrough: TBD
+      </p>
+    </div>
+
+    <AlertDialogFooter>
+      <AlertDialogCancel>Close</AlertDialogCancel>
+    </AlertDialogFooter>
+  </AlertDialogContent>
+</AlertDialog>
           <div className="export-group">
             <Button variant="outline" size="sm" onClick={() => exportRenderedDrawing("PNG")}><Download /> PNG</Button>
             <Button variant="outline" size="sm" onClick={() => exportRenderedDrawing("PDF")}><Download /> PDF</Button>
