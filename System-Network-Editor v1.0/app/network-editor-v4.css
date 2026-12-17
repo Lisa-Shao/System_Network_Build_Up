@@ -530,7 +530,6 @@
 .name-row { display:flex; align-items:center; justify-content:space-between; font-size:14px; font-weight:650; color:#666057; margin:0 0 5px; }
 .name-row + textarea { display:block; margin-bottom:12px; }
 .sn-editor-shell .properties-panel .compact-switch-field { padding:0; min-height:28px; }
-.sn-editor-shell .feature-position { margin:6px 0 12px; }
 .sn-editor-shell :is(.properties-panel,.template-panel) :is(button,summary) { border-style:solid; }
 .sn-editor-shell :is(.properties-panel,.template-panel) :is(.wide-action,.inspector-link,.inspector-back,.property-actions button,summary,.sn-statement-editor button:not(.icon-plain)) {
   border:1px solid #a8c2cf; background:#e3eff4; color:#204c62; border-radius:5px; font-weight:600;
@@ -548,3 +547,48 @@
 .sn-editor-shell .properties-panel .simultaneous-group-editor + button { margin-top:4px; }
 .sn-editor-shell .properties-panel .sn-statement-editor { margin-top:8px; }
 .sn-editor-shell .properties-panel .shared-entry-fields .empty-property { margin:0 0 5px; }
+
+/* Drawing aids */
+.sn-drawing-tools { display:flex; align-items:center; gap:4px; padding-right:8px; border-right:1px solid #647279; }
+.sn-editor-shell .sn-drawing-tools button { display:inline-flex; align-items:center; justify-content:center; gap:6px; height:32px; padding:0 8px; border-radius:5px; color:#eff5f7; background:#33474f; border:1px solid #60777f; font-size:14px; font-weight:500; cursor:pointer; white-space:nowrap; }
+.sn-editor-shell .sn-drawing-tools button svg { width:16px; height:16px; }
+.sn-editor-shell .sn-drawing-tools button:disabled { cursor:default; opacity:.56; }
+.sn-editor-shell .sn-drawing-tools button:enabled:hover { background:#e4f3f5; color:#193f4b; }
+.sn-drawing-tools button:focus-visible { outline:2px solid white; outline-offset:1px; }
+.sn-guides line { stroke:#d23575; stroke-width:1.2; stroke-dasharray:5 3; }
+.sn-realization-label[data-locked=false] { cursor:move; }
+.sn-editor-shell .sn-text-toolbar .layout-tools input[type="number"] { width:62px; min-width:0; }
+.network-canvas .sn-realization-label[data-active=true] { outline:1px dashed #5496a7; outline-offset:3px; }
+.network-canvas .sn-realization-label[data-active=true][data-locked=true] { outline-style:solid; }
+@media (max-width:1240px) {
+  .sn-editor-shell .sn-text-toolbar select[aria-label="Font family"] { width:117px; }
+  .sn-editor-shell .sn-text-toolbar select[aria-label="Text color"] { width:98px; }
+  .sn-editor-shell .sn-text-toolbar .layout-tools { gap:5px 7px; }
+  .sn-editor-shell .sn-drawing-tools button { padding:0 6px; }
+}
+@media (min-width:960px) {
+  .sn-editor-shell .sn-text-toolbar:has(.sn-shared-tools) { flex-wrap:nowrap; }
+  .sn-editor-shell .sn-shared-tools { min-width:0; overflow-x:auto; flex-wrap:nowrap; scrollbar-width:thin; scrollbar-color:#9ab2bb #27343a; }
+  .sn-editor-shell .sn-shared-tools label { flex:none; white-space:nowrap; }
+  .sn-editor-shell .sn-text-toolbar > *:not(.layout-tools) { flex-shrink:0; }
+}
+@media (max-width:1180px) {
+  .sn-editor-shell .sn-drawing-tools button { width:32px; }
+}
+.sn-editor-shell .sn-drawing-tools button { width:32px; padding:0; }
+.sn-editor-shell .sn-drawing-tools button:first-child svg { width:19px; height:19px; }
+.sn-editor-shell .properties-panel .statement-lock { margin:4px 0 10px; }
+.sn-editor-shell .sn-text-toolbar .layout-tools input:disabled { opacity:.52; cursor:not-allowed; }
+.sn-editor-shell .layout-tools label select { width:auto; padding:0 6px; }
+.sn-editor-shell .layout-tools label { white-space:nowrap; }
+@media (min-width:960px) {
+  .sn-editor-shell .sn-text-toolbar { flex-wrap:nowrap; }
+  .sn-editor-shell .sn-text-toolbar .layout-tools { min-width:0; overflow-x:auto; flex-wrap:nowrap; scrollbar-width:thin; scrollbar-color:#9ab2bb #27343a; }
+  .sn-editor-shell .sn-text-toolbar .layout-tools > * { flex:none; }
+}
+
+.sn-editor-shell .statement-lock:has(button:disabled) { opacity:.65; }
+.sn-editor-shell .realization-editor-list .sn-statement-editor[data-active="true"] textarea {
+  border-color:#56859a;
+  background:#f0f7fa;
+}

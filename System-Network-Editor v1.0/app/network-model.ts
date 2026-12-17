@@ -22,6 +22,9 @@ export type Typography = {
 };
 
 export type Realization = LabelStyle & {
+  /** Translation relative to the arrow tip, independent of the parent label. */
+  textOffset?: Point;
+  textLocked?: boolean;
   id: string;
   operator: Operator;
   operand: string;
@@ -273,7 +276,7 @@ export function realizationGeometry(system: SystemNode, feature: Feature, statem
   const start = { x: output.x + 2 + (statement.offset?.x ?? 0), y: output.y + 2 + (feature.label.split("\n").length - 1) * (feature.textStyle?.fontSize ?? typography.fontSize) * 0.6 + statementHeight(feature, index, typography.fontSize) + (statement.offset?.y ?? 0) };
   const length = statement.fontSize ? statement.fontSize * 0.75 : 12;
   const end = { x: start.x + (statement.dx ?? length), y: start.y + (statement.dy ?? length) };
-  return { start, end, text: { x: end.x + 3, y: end.y } };
+  return { start, end, text: { x: end.x + 4 + (statement.textOffset?.x ?? 0), y: end.y + (statement.textOffset?.y ?? 0) } };
 }
 
 export function featureInputPoint(system: SystemNode, feature: Feature): Point {
@@ -310,10 +313,15 @@ export function entrySourcePoint(system: SystemNode, id: string, typography: Typ
     y: systemCentreY(system) + (index - (sources.length - 1) / 2) * 48 };
 }
 
+export const MIN_BRACE_SPACING = 24;
+export function nearestSystemX(group: SimultaneityGroup, project: Project) {
+  const members = project.systems.filter(item => group.systemIds.includes(item.id));
+  return Math.min(...members.map(item => item.position.x));
+}
+
 export function bracePosition(group: SimultaneityGroup, project: Project) {
   if (group.braceX != null) return group.braceX;
-  const members = project.systems.filter(item => group.systemIds.includes(item.id));
-  return Math.min(...members.map(item => item.position.x)) - 52;
+  return nearestSystemX(group, project) - 52;
 }
 
 export function resolveAnchor(project: Project, anchor: AnchorRef, input = false): Point | null {
@@ -412,19 +420,19 @@ export function projectBounds(project: Project) {
     const start = { x: rule.position.x + 20 + (rule.statement.offset?.x ?? 0), y: rule.position.y + (rule.statement.offset?.y ?? 0) };
     const sourceSystem = project.systems.find((system) => system.id === rule.sources[0]?.systemId);
     const sourceFeature = sourceSystem?.features.find((feature) => feature.id === rule.sources[0]?.key);
-    const fontSize = sourceFeature?.textStyle?.fontSize ?? project.typography.fontSize;
+    const fontSize = rule.statement.fontSize ?? sourceFeature?.textStyle?.fontSize ?? project.typography.fontSize;
     return [
       { x: rule.position.x - 25, y: rule.position.y - (rule.opening ?? 64) / 2 - 10 },
-      { x: start.x + (rule.statement.dx ?? 12) + approximateTextWidth(rule.statement.operand, fontSize) + 20, y: start.y + (rule.statement.dy ?? 12) + 25 },
+      { x: start.x + (rule.statement.dx ?? 12) + (rule.statement.textOffset?.x ?? 0) + approximateTextWidth(rule.statement.operand, fontSize) + 20, y: start.y + (rule.statement.dy ?? 12) + (rule.statement.textOffset?.y ?? 0) + 25 },
     ];
   });
   const statementPoints = project.systems.flatMap((system) => system.features.flatMap((feature) => feature.realizations.flatMap((statement, index) => {
     const geometry = realizationGeometry(system, feature, statement, index, project.typography);
-    return [geometry.start, geometry.end, { x: geometry.text.x + approximateTextWidth(statement.operand, feature.textStyle?.fontSize ?? project.typography.fontSize), y: geometry.text.y }];
+    return [geometry.start, geometry.end, { x: geometry.text.x + approximateTextWidth(statement.operand, statement.fontSize ?? feature.textStyle?.fontSize ?? project.typography.fontSize), y: geometry.text.y }];
   })));
   const groupLeftEdges = project.groups.flatMap((group) => {
     const members = group.systemIds.map((id) => project.systems.find((item) => item.id === id)).filter((item): item is SystemNode => Boolean(item));
-    return members.length && group.entrySources?.length ? [Math.min(...members.map((item) => item.position.x)) - 52 - Math.max(200, ...group.entrySources.map((source) => approximateTextWidth(source.label, project.typography.fontSize) + 145))] : [];
+    return members.length && group.entrySources?.length ? [bracePosition(group, project) - Math.max(200, ...group.entrySources.map((source) => approximateTextWidth(source.label, project.typography.fontSize) + 145))] : [];
   });
   const groupTopEdges = project.groups.flatMap((group) => {
     const members = group.systemIds.map((id) => project.systems.find((item) => item.id === id)).filter((item): item is SystemNode => Boolean(item));
@@ -444,7 +452,7 @@ export function projectBounds(project: Project) {
     const featureMax = Math.max(...system.features.map((feature) => featureOutputPoint(system, feature, project.typography).x));
     const statementMax = system.features.flatMap((feature) => feature.realizations.map((statement, index) => {
       const geometry = realizationGeometry(system, feature, statement, index, project.typography);
-      return geometry.text.x + approximateTextWidth(statement.operand, feature.textStyle?.fontSize ?? project.typography.fontSize);
+      return geometry.text.x + approximateTextWidth(statement.operand, statement.fontSize ?? feature.textStyle?.fontSize ?? project.typography.fontSize);
     }));
     return Math.max(system.position.x + 180, featureMax + 80, ...statementMax);
   }), ...routePoints.map((point) => point.x + 60), ...rulePoints.map((point) => point.x + 30));
