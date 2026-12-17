@@ -261,7 +261,7 @@ export function featureOutputPoint(system: SystemNode, feature: Feature, typogra
   const label = featureLabelPoint(system, feature, typography);
   const size = feature.textStyle?.fontSize ?? typography.fontSize;
   return {
-    x: feature.isJunction ? system.position.x + 36 : label.x + approximateTextWidth(feature.label, size) + (feature.superscript ? approximateTextWidth(feature.superscript, size * 0.65) : 0) + 10,
+    x: feature.isJunction ? system.position.x + 36 : label.x + approximateTextWidth(feature.label, size) + (feature.superscript ? approximateTextWidth(feature.superscript, size * 0.65) : 0) + 5,
     y: feature.isJunction ? featureY(system, feature.id) : label.y,
   };
 }
