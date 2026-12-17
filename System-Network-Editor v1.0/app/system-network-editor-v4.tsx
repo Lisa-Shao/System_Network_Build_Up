@@ -2754,7 +2754,7 @@ export function SystemNetworkEditorV4() {
             </AlertDialogContent>
           </AlertDialog>
           <div className="export-group">
-            <Button variant="outline" size="sm" title={`Transparent PNG · ${PNG_PPI} pixels per inch`} onClick={() => exportRenderedDrawing("PNG")}><Download /> PNG · {PNG_PPI} ppi</Button>
+            <Button variant="outline" size="sm" title={`Transparent PNG · ${PNG_PPI} pixels per inch`} onClick={() => exportRenderedDrawing("PNG")}><Download /> PNG · </Button>
             <Button variant="outline" size="sm" onClick={() => exportRenderedDrawing("PDF")}><Download /> PDF</Button>
             <Button size="sm" onClick={exportSvg}><Download /> SVG</Button>
           </div>
