@@ -2572,7 +2572,22 @@ export function SystemNetworkEditorV4() {
 
   return (
     <TooltipProvider delayDuration={300}>
-      <main className={`editor-shell sn-editor-shell ${hideFormat ? "hide-format" : ""} ${leftCollapsed ? "is-left-collapsed" : ""} ${rightCollapsed ? "is-right-collapsed" : ""}`}>
+      <main <main
+  onChangeCapture={(event) => {
+    const el = event.target;
+    if (!(el instanceof HTMLTextAreaElement)) return;
+
+    const input = event.nativeEvent;
+    if (!(input instanceof InputEvent) ||
+        input.inputType !== "insertFromPaste") return;
+
+    if (!el.value.includes("\uF0E0")) return;
+
+    const pos = el.selectionStart;
+    el.value = el.value.replace(/\uF0E0/g, "→");
+    el.setSelectionRange(pos, pos);
+  }}
+  className={`editor-shell sn-editor-shell ${hideFormat ? "hide-format" : ""} ${leftCollapsed ? "is-left-collapsed" : ""} ${rightCollapsed ? "is-right-collapsed" : ""}`}>
         <header className="editor-toolbar">
           <div className="brand-lockup" aria-label="System Network Editor">
             <span className="brand-mark" aria-hidden="true"><span>→</span><b>[</b></span>
