@@ -1,7 +1,7 @@
 # System_Network_Build_Up
 ## Demo programme name: SFL System Network Editor
 
-In this project, we would like to build up an **Interactive Graph Visualization Tool**. It is primarily a JavaScript/Front-End engineering challenge focused on graph theory application.
+In this project, we would like to build up an **Interactive Graph Visualization Tool**. It is primarily a Typescript engineering challenge focused on graph theory application.
 
 ## OUR aim:
 - develop an open-source website to provide interactive, real-time graph editing and versioning for system networks
