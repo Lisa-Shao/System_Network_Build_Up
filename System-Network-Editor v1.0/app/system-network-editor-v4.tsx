@@ -2758,7 +2758,7 @@ export function SystemNetworkEditorV4() {
             <AlertDialogContent>
               <AlertDialogHeader>
                 <AlertDialogTitle>How to use</AlertDialogTitle>
-                <AlertDialogDescription>Choose a guide to get started.</AlertDialogDescription>
+                <AlertDialogDescription>Choose a guide to get started. Contact developer: 202309057@uibe.edu.cn</AlertDialogDescription>
               </AlertDialogHeader>
               <div style={{ display: "grid", gap: "12px" }}>
                 <Button asChild><a href={USER_GUIDE_URL} download><Download /> Download the User Manual</a></Button>
