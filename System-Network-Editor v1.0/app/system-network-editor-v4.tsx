@@ -2572,7 +2572,7 @@ export function SystemNetworkEditorV4() {
 
   return (
     <TooltipProvider delayDuration={300}>
-      <main <main
+      <main
   onChangeCapture={(event) => {
     const el = event.target;
     if (!(el instanceof HTMLTextAreaElement)) return;
