@@ -48,7 +48,14 @@ export type Feature = {
   isJunction?: boolean;
 };
 
+export type NameFit = {
+  width: number; lines: number; size: number; required: number;
+  run: number; extension: number; shift: number; push: number; dy: number;
+};
+
 export type SystemNode = {
+   fit?: NameFit;
+  entryLength?: number;
   entryStatement?: Realization;
   id: string;
   /** The graphical convention of this system; absent on older projects means delicacy. */
@@ -114,6 +121,25 @@ export type SimultaneityGroup = {
   labelStyle?: LabelStyle;
 };
 
+export type SimultaneityGroup = {
+  fit?: NameFit;
+  braceX?: number;
+  entryStatement?: Realization;
+  id: string;
+  label: string;
+  entryIsJunction?: boolean;
+  /** Name of the shared initial system, distinct from its entry condition. */
+  name?: string;
+  showName?: boolean;
+  nameTextStyle?: LabelStyle;
+  systemIds: string[];
+  entrySource?: AnchorRef;
+  /** Logical entry shared by the whole group rather than a child system. */
+  entryLogic?: "conjunction" | "disjunction";
+  entrySources?: Array<{ id: string; label: string; isJunction?: boolean }>;
+  labelStyle?: LabelStyle;
+};
+
 export type RealizationRule = {
   id: string;
   sources: AnchorRef[];
@@ -146,7 +172,7 @@ export const LEGACY_STORAGE_KEY = "system-network-editor-project-v2";
 
 export const DEFAULT_TYPOGRAPHY: Typography = {
   fontFamily: "Arial",
-  fontSize: 17,
+  fontSize: 16,
   fontWeight: 400,
   showSystemNames: false,
 };
@@ -209,8 +235,8 @@ export function nodeHeight(system: SystemNode) {
 
 export function effectiveFeatureSpacing(system: SystemNode) {
   const contentMinimum = Math.max(42, ...system.features.map((feature) =>
-    (feature.textStyle?.fontSize ?? 17) * (1 + 1.2 * (feature.label.split("\n").length - 1))
-    + Math.max(21, statementHeight(feature, feature.realizations.length, 17) + 10)));
+    (feature.textStyle?.fontSize ?? 16) * (1 + 1.2 * (feature.label.split("\n").length - 1))
+    + Math.max(21, statementHeight(feature, feature.realizations.length, 16) + 10)));
   return Math.max(contentMinimum, system.featureSpacing ?? 52);
 }
 
@@ -308,7 +334,7 @@ export function entrySourcePoint(system: SystemNode, id: string, typography: Typ
     y: systemCentreY(system) + (index - (sources.length - 1) / 2) * 48,
   };
   const labelWidth = approximateTextWidth(source.label, typography.fontSize);
-  const maxWidth = Math.max(175, ...sources.map((item) => approximateTextWidth(item.label, typography.fontSize) + 115));
+  const maxWidth = Math.max(165, ...sources.map((item) => approximateTextWidth(item.label, typography.fontSize) + 115));
   return { x: system.position.x - maxWidth + labelWidth + 12,
     y: systemCentreY(system) + (index - (sources.length - 1) / 2) * 48 };
 }
