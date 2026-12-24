@@ -48,13 +48,15 @@ export type Feature = {
   isJunction?: boolean;
 };
 
+// The editor derives these values from a copy of the project, never from saved coordinates.
 export type NameFit = {
   width: number; lines: number; size: number; required: number;
   run: number; extension: number; shift: number; push: number; dy: number;
 };
 
 export type SystemNode = {
-   fit?: NameFit;
+  fit?: NameFit;
+  /** User-chosen entry run, before adding room for the visible name. */
   entryLength?: number;
   entryStatement?: Realization;
   id: string;
@@ -101,24 +103,6 @@ export type Relation = {
   disjunctionShape?: { distance: number; opening: number };
   /** Two editable waypoints, stored relative to the midpoint of the connected anchors. */
   recursiveRoute?: { points: [Point, Point] };
-};
-
-export type SimultaneityGroup = {
-  braceX?: number;
-  entryStatement?: Realization;
-  id: string;
-  label: string;
-  entryIsJunction?: boolean;
-  /** Name of the shared initial system, distinct from its entry condition. */
-  name?: string;
-  showName?: boolean;
-  nameTextStyle?: LabelStyle;
-  systemIds: string[];
-  entrySource?: AnchorRef;
-  /** Logical entry shared by the whole group rather than a child system. */
-  entryLogic?: "conjunction" | "disjunction";
-  entrySources?: Array<{ id: string; label: string; isJunction?: boolean }>;
-  labelStyle?: LabelStyle;
 };
 
 export type SimultaneityGroup = {
@@ -319,7 +303,7 @@ export function featureInputPoint(system: SystemNode, feature: Feature): Point {
 export function conditionPoint(system: SystemNode): Point {
   const offset = labelOffset(system.entryTextStyle);
   return {
-    x: system.position.x - 82 + offset.x,
+    x: system.position.x - 82 - (system.fit?.extension ?? 0) + offset.x,
     y: systemCentreY(system) + offset.y,
   };
 }
@@ -330,12 +314,12 @@ export function entrySourcePoint(system: SystemNode, id: string, typography: Typ
   if (!sources || index < 0) return null;
   const source = sources[index];
   if (system.entryLogic === "disjunction") return {
-    x: system.position.x - 85,
+    x: system.position.x - 85 - (system.fit?.extension ?? 0),
     y: systemCentreY(system) + (index - (sources.length - 1) / 2) * 48,
   };
   const labelWidth = approximateTextWidth(source.label, typography.fontSize);
-  const maxWidth = Math.max(165, ...sources.map((item) => approximateTextWidth(item.label, typography.fontSize) + 115));
-  return { x: system.position.x - maxWidth + labelWidth + 12,
+  const maxWidth = Math.max(175, ...sources.map((item) => approximateTextWidth(item.label, typography.fontSize) + 115));
+  return { x: system.position.x - (system.fit?.extension ?? 0) - maxWidth + labelWidth + 12,
     y: systemCentreY(system) + (index - (sources.length - 1) / 2) * 48 };
 }
 
@@ -357,7 +341,7 @@ export function resolveAnchor(project: Project, anchor: AnchorRef, input = false
     const index = sources?.findIndex((item) => item.id === anchor.key) ?? -1;
     const members = group?.systemIds.map((id) => project.systems.find((item) => item.id === id)).filter((item): item is SystemNode => Boolean(item)) ?? [];
     if (!sources || index < 0 || members.length < 2) return null;
-    const x = bracePosition(group!, project);
+    const x = bracePosition(group!, project) - (group?.fit?.extension ?? 0);
     const middle = (Math.min(...members.map((item) => item.position.y)) + Math.max(...members.map((item) => item.position.y + nodeHeight(item)))) / 2;
     if (group?.entryLogic === "disjunction") return {
       x: x - 85,
@@ -369,7 +353,7 @@ export function resolveAnchor(project: Project, anchor: AnchorRef, input = false
   }
   const system = project.systems.find((item) => item.id === anchor.systemId);
   if (!system) return null;
-  if (anchor.kind === "system") return { x: system.position.x + (system.kind === "slanted" ? 21 : system.kind === "simul-delicacy" ? -21 : 0), y: systemCentreY(system) };
+  if (anchor.kind === "system") return { x: system.position.x + (system.features.length < 2 ? 0 : system.kind === "slanted" ? 21 : system.kind === "simul-delicacy" ? -21 : 0), y: systemCentreY(system) };
   if (anchor.kind === "condition") return conditionPoint(system);
   if (anchor.kind === "entry-feature") return entrySourcePoint(system, anchor.key, project.typography);
   const feature = system.features.find((item) => item.id === anchor.key);
@@ -389,7 +373,7 @@ export function recursiveEndpoints(project: Project, relation: Relation): { sour
     && !project.groups.some((group) => group.systemIds.includes(relation.target.systemId))
     && !project.relations.some((other) => other.target.kind === "system" && other.target.systemId === relation.target.systemId);
   return { source, target: standalone && system
-    ? { x: system.position.x - 65, y: systemCentreY(system) - 17 } : target, standalone };
+    ? { x: system.position.x - 65 - (system.fit?.extension ?? 0), y: systemCentreY(system) - 17 } : target, standalone };
 }
 
 export function recursiveWaypoints(relation: Relation, source: Point, target: Point, standalone = false): [Point, Point] {

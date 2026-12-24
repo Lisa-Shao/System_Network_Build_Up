@@ -1,5 +1,6 @@
 "use client";
 
+import { attachedBranches, fitSystemNames, isStandaloneRecursiveEntry, tipOffset } from "./name-layout";
 import { beginAlignment, type Guide } from "./alignment";
 import {
   Children, createContext, useContext,
@@ -561,13 +562,6 @@ function disjunctionRouting(relation: Relation, sources: Point[], target: Point)
     ? "trapezoid" : "orthogonal";
 }
 
-function isStandaloneRecursiveEntry(relation: Relation, project: Project) {
-  return relation.kind === "recursive" && relation.target.kind === "condition"
-    && relation.sources[0]?.systemId === relation.target.systemId
-    && !project.groups.some((group) => group.systemIds.includes(relation.target.systemId))
-    && !project.relations.some((other) => other.target.kind === "system" && other.target.systemId === relation.target.systemId);
-}
-
 function smoothRoute(points: Point[]) {
   const steps = [`M ${points[0].x} ${points[0].y}`];
   for (let index = 0; index < points.length - 1; index += 1) {
@@ -596,6 +590,8 @@ function RelationSvg({ relation, project, fanouts, selected, onSelect, onDragRou
   const target = resolveAnchor(project, relation.target, relation.target.kind === "feature");
   if (!sources.length || !target) return null;
 
+  const destinationSystem = project.systems.find(s => s.id === relation.target.systemId);
+  const required = destinationSystem?.fit?.required ?? 0;
   if (relation.kind === "delicacy") {
     return <path d={`M ${sources[0].x} ${sources[0].y} L ${target.x} ${target.y}`} className="sn-line sn-arrow relation-line" />;
   }
@@ -603,7 +599,7 @@ function RelationSvg({ relation, project, fanouts, selected, onSelect, onDragRou
   if (relation.kind === "conjunction") {
     const top = target.y - 34;
     const bottom = target.y + 34;
-    const braceX = target.x - 74;
+    const braceX = target.x - 18 - Math.max(56, required);
     const tipX = braceX + 18;
     return (
       <g className="relation-group">
@@ -621,7 +617,7 @@ function RelationSvg({ relation, project, fanouts, selected, onSelect, onDragRou
     const route = disjunctionRouting(relation, sources, target);
     const sourceRight = Math.max(...sources.map((point) => point.x));
     const room = Math.max(36, target.x - sourceRight - 20);
-    const distance = Math.min(room, Math.max(36, relation.disjunctionShape?.distance ?? 62));
+    const distance = Math.max(required, Math.min(room, Math.max(36, relation.disjunctionShape?.distance ?? 62)));
     const opening = Math.max(24, Math.min(180, relation.disjunctionShape?.opening ?? 64));
     const mergeX = target.x - distance;
     const top = target.y - opening / 2;
@@ -667,13 +663,13 @@ function RelationSvg({ relation, project, fanouts, selected, onSelect, onDragRou
     const system = project.systems.find((item) => item.id === relation.target.systemId);
     if (!system) return null;
     const centre = systemCentreY(system);
-    const joinX = system.position.x - 55;
+    const joinX = system.position.x - 55 - (system.fit?.extension ?? 0);
     const upper = centre - 17;
     const lower = centre + 17;
     return <g className="relation-group recursive-relation">
       {routeStroke}
       <path d={`M ${joinX - 10} ${upper} H ${joinX} V ${lower} H ${joinX - 10} M ${joinX - 15} ${lower} H ${joinX - 10}`} className="sn-line sn-square-junction" />
-      <path d={`M ${joinX} ${centre} H ${system.position.x}`} className="sn-line sn-arrow" />
+      <path d={`M ${joinX} ${centre} H ${system.position.x + tipOffset(system)}`} className="sn-line sn-arrow" />
     </g>;
   }
   return null;
@@ -786,21 +782,23 @@ function GroupSvg({ group, project, selected, tool, onSelect, onAnchorClick, onD
   const bottom = Math.max(...systems.map((system) => system.position.y + nodeHeight(system))) + 8;
   const middle = (top + bottom) / 2;
   const offset = labelOffset(group.labelStyle);
-  const clearance = entryClearance(group.entryStatement, project.typography, 8, group.labelStyle);
+  const extension = group.fit?.extension ?? 0;
+  const clearance = entryClearance(group.entryStatement, project.typography, 8, group.labelStyle) + extension;
+  const run = group.fit?.run ?? 0;
+  const join = x - 18 - run;
+  const nameSize = systemNameFontSize(project.typography, group.nameTextStyle);
   const source = group.entrySource ? resolveAnchor(project, group.entrySource) : null;
   const logicalEntry = !source && group.entryLogic && (group.entrySources?.length ?? 0) >= 2;
   return (
-    <g className={`simultaneity-group ${selected ? "is-selected" : ""}`} data-group-node="true"
+    <g className={`simultaneity-group ${selected ? "is-selected" : ""}`} data-group-node="true" data-group-id={group.id}
       onPointerDown={(event) => onDragStart(event, group)}>
-      {source && <path d={`M ${source.x} ${source.y} H ${x - 34} V ${middle} H ${x - 18}`} className="sn-line" />}
+      {source && <path d={`M ${source.x} ${source.y} H ${join} V ${middle} H ${x - 18}`} className="sn-line" />}
+      {run > 0 && <path d={`M ${join} ${middle} H ${x - 18}`} className="sn-move-hit"><title>Drag to move the group</title></path>}
       <path d={shallowBracePath(x, top, bottom, -1)} className="sn-line sn-brace sn-group-selectable" onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />
       <path d={shallowBracePath(x, top, bottom, -1)} className="sn-group-hit" onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />
-      {systems.map((system) => system.position.x - 60 > x - 8 && (
-        <path key={system.id} d={`M ${x - 8} ${systemCentreY(system)} H ${system.position.x - 60}`} className="sn-line" />
-      ))}
       {logicalEntry && (() => {
         const sources = group.entrySources!;
-        const bracketX = x - 72;
+        const bracketX = x - 72 - extension;
         const entryTop = middle - (sources.length - 1) * 24 - (group.entryLogic === "conjunction" ? 13 : 0);
         const entryBottom = middle + (sources.length - 1) * 24 + (group.entryLogic === "conjunction" ? 13 : 0);
         return <g className="sn-logical-entry">
@@ -829,8 +827,8 @@ function GroupSvg({ group, project, selected, tool, onSelect, onAnchorClick, onD
       })()}
       {!source && !logicalEntry && clearance > 0 && <path d={["M", x - 18 - clearance, middle, "H", x - 18].join(" ")} className="sn-line" />}
       {!source && !logicalEntry && (group.entryIsJunction || !group.label.trim() ? <>
-        <path d={`M ${x - 46 + offset.x} ${middle + offset.y} H ${x - 18 + offset.x}`} className="sn-line sn-junction-feature" />
-        <path d={`M ${x - 46 + offset.x} ${middle + offset.y} H ${x - 18 + offset.x}`} className="sn-junction-hit" data-anchor="true" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />
+        <path d={`M ${x - 46 - clearance + offset.x} ${middle + offset.y} H ${x - 18 - clearance + offset.x}`} className="sn-line sn-junction-feature" />
+        <path d={`M ${x - 46 - clearance + offset.x} ${middle + offset.y} H ${x - 18 - clearance + offset.x}`} className="sn-junction-hit" data-anchor="true" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onSelect(group.id); }} />
       </> : <Lines
         x={x - 26 - clearance + offset.x}
         y={middle + offset.y}
@@ -843,11 +841,11 @@ function GroupSvg({ group, project, selected, tool, onSelect, onAnchorClick, onD
         {group.label}
       </Lines>)}
       {group.showName && <Lines
-        x={x - 44 + labelOffset(group.nameTextStyle).x}
-        y={middle - 10 + labelOffset(group.nameTextStyle).y}
+        x={x - 18 - run / 2 + labelOffset(group.nameTextStyle).x}
+        y={middle - Math.max(10, nameSize * .32 + 4) - ((group.fit?.lines ?? 1) - 1) * nameSize * .6 + labelOffset(group.nameTextStyle).y}
         textAnchor="middle"
         className="sn-system-name sn-group-selectable"
-        style={{ ...labelSvgStyle(project.typography, group.nameTextStyle), fontSize: systemNameFontSize(project.typography, group.nameTextStyle) }}
+        style={{ ...labelSvgStyle(project.typography, group.nameTextStyle), fontSize: nameSize }}
         onClick={(event) => { event.stopPropagation(); onSelect(group.id, "name"); }}
       >{group.name || "SYSTEM"}</Lines>}
     </g>
@@ -908,13 +906,21 @@ function SystemDiagram({
     && (tool.kind === "delicacy" ? tool.anchors.length === 1 : tool.anchors.length >= 2);
   const nameOffset = labelOffset(system.nameTextStyle);
   const entryOffset = labelOffset(system.entryTextStyle);
-  const clearance = entryClearance(system.entryStatement, typography, 80, system.entryTextStyle);
+  const extension = system.fit?.extension ?? 0;
+  const clearance = entryClearance(system.entryStatement, typography, 80, system.entryTextStyle) + extension;
   const entryLabelRef: LabelRef = { systemId: system.id, kind: "entry", key: "entry" };
   const nameLabelRef: LabelRef = { systemId: system.id, kind: "name", key: "name" };
   const entrySelected = selectedLabel?.systemId === system.id && selectedLabel.kind === "entry";
   const nameSelected = selectedLabel?.systemId === system.id && selectedLabel.kind === "name";
   const nameSize = systemNameFontSize(typography, system.nameTextStyle);
-  const nameWidth = Math.max(68, approximateTextWidth(system.name, nameSize) * 1.3 + 12);
+  const tip = x + tipOffset(system);
+  const run = system.fit?.run ?? 65;
+  const nameWidth = (system.fit?.width ?? 0) + 10;
+  const lineSpan = ((system.fit?.lines ?? 1) - 1) * nameSize * 1.2;
+  const nameX = tip - run / 2 + nameOffset.x;
+  const nameY = centreY + (system.fit?.dy ?? 0) - Math.max(10, nameSize * .32 + 4) - lineSpan / 2 + nameOffset.y;
+  const root = showOwnEntry && !simultaneousMember;
+  const arrow = `M ${memberBraceX !== undefined ? memberBraceX - 8 : x - 65 - clearance} ${centreY} H ${tip}`;
 
   return (
     <g
@@ -932,10 +938,10 @@ function SystemDiagram({
 
       {system.showName && (
         <>
-          {nameSelected && <rect x={x - 34 - nameWidth / 2 + nameOffset.x} y={centreY - 15 - nameSize + nameOffset.y} width={nameWidth} height={nameSize + 10} rx="3" className="sn-text-selection" />}
+          {nameSelected && <rect x={nameX - nameWidth / 2} y={nameY - lineSpan / 2 - nameSize - 3} width={nameWidth} height={lineSpan + nameSize * 1.3 + 6} rx="3" className="sn-text-selection" />}
           <Lines
-            x={x - 34 + nameOffset.x}
-            y={centreY - 10 + nameOffset.y}
+            x={nameX}
+            y={nameY}
             textAnchor="middle"
             className="sn-system-name sn-movable-label"
             style={{ ...labelSvgStyle(typography, system.nameTextStyle), fontSize: nameSize }}
@@ -955,7 +961,7 @@ function SystemDiagram({
         const sources = system.entrySources!;
         const top = centreY - (sources.length - 1) * 24 - (system.entryLogic === "conjunction" ? 13 : 0);
         const bottom = centreY + (sources.length - 1) * 24 + (system.entryLogic === "conjunction" ? 13 : 0);
-        const bracketX = x - 72;
+        const bracketX = x - 72 - extension;
         return <g className="sn-logical-entry">
           {sources.map((source, index) => {
             const point = entrySourcePoint(system, source.id, typography)!;
@@ -978,15 +984,15 @@ function SystemDiagram({
           {system.entryLogic === "conjunction"
             ? <path d={shallowBracePath(bracketX, top, bottom, 1)} className="sn-line sn-brace" />
             : <path d={`M ${bracketX - 13} ${top} H ${bracketX} V ${bottom} H ${bracketX - 13}${sources.slice(1, -1).map((_, index) => ` M ${bracketX - 13} ${top + (index + 1) * 48} H ${bracketX}`).join("")}`} className="sn-line sn-square-junction" />}
-          <path d={`M ${system.entryLogic === "conjunction" ? bracketX + 18 : bracketX} ${centreY} H ${x}`} className="sn-line sn-arrow sn-entry-arrow" />
+          <path d={`M ${system.entryLogic === "conjunction" ? bracketX + 18 : bracketX} ${centreY} H ${tip}`} className="sn-line sn-arrow sn-entry-arrow" />
         </g>;
       })()}
       {showEntryLabel && (
         <>
           {entrySelected && <rect x={x - 118 - clearance + entryOffset.x} y={entryY - 14 + entryOffset.y} width="60" height="28" rx="3" className="sn-text-selection" />}
           {(system.entryIsJunction || !system.entryLabel.trim()) ? <>
-            <path d={`M ${x - 100 + entryOffset.x} ${entryY + entryOffset.y} H ${x - 65 + entryOffset.x}`} className="sn-line sn-junction-feature" />
-            <path d={`M ${x - 100 + entryOffset.x} ${entryY + entryOffset.y} H ${x - 65 + entryOffset.x}`} className="sn-junction-hit" data-anchor="true" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => {
+            <path d={`M ${x - 100 - clearance + entryOffset.x} ${entryY + entryOffset.y} H ${x - 65 - clearance + entryOffset.x}`} className="sn-line sn-junction-feature" />
+            <path d={`M ${x - 100 - clearance + entryOffset.x} ${entryY + entryOffset.y} H ${x - 65 - clearance + entryOffset.x}`} className="sn-junction-hit" data-anchor="true" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => {
               event.stopPropagation();
               if (tool?.kind === "recursive") onAnchorClick({ systemId: system.id, kind: "condition", key: "entry" });
               else onLabelClick(entryLabelRef);
@@ -1011,7 +1017,10 @@ function SystemDiagram({
         </>
       )}
 
-      {showOwnEntry && !hasRecursiveEntry && !logicalEntry && <path d={`M ${memberBraceX !== undefined ? Math.max(x - 60, memberBraceX - 8) : x - 65 - clearance} ${centreY} H ${x + (system.kind === "slanted" ? 21 : system.kind === "simul-delicacy" ? -21 : 0)}`} className="sn-line sn-arrow sn-entry-arrow" />}
+      {showOwnEntry && !hasRecursiveEntry && !logicalEntry && <path d={arrow} className="sn-line sn-arrow sn-entry-arrow" />}
+      {root && <path className="sn-move-hit" d={`M ${tip - run} ${centreY} H ${tip}`}>
+        <title>Drag to move this system and its branches</title>
+      </path>}
       {system.features.length === 1 ? (
         <path d={`M ${x} ${centreY} H ${x + 15}`} className="sn-line sn-junction-feature" />
       ) : system.kind === "slanted" ? (
@@ -1024,6 +1033,12 @@ function SystemDiagram({
         <path key={`arm-${feature.id}`} d={`M ${x} ${featureY(system, feature.id)} H ${x + 13}`} className="sn-line sn-square-bracket" />
       ))}
 
+      {root && <path className="sn-resize-hit" d={system.features.length === 1
+        ? `M ${x} ${centreY} h 15`
+        : system.kind === "slanted" ? `M ${x + 42} ${y} L ${x} ${y + height}`
+        : squareBracketPath(x, y, y + height)}>
+        <title>Drag sideways to resize the arrow, or vertically to move the system</title>
+      </path>}
       {system.features.map((feature) => {
         const point = featureLabelPoint(system, feature, typography);
         const output = featureOutputPoint(system, feature, typography);
@@ -1113,7 +1128,7 @@ function SystemDiagram({
 
       {showEntryTarget && (
         <circle
-          cx={x + (system.kind === "slanted" ? 21 : system.kind === "simul-delicacy" ? -21 : 0)}
+          cx={tip}
           cy={centreY}
           r="7"
           className="sn-entry-target"
@@ -1252,16 +1267,28 @@ export function SystemNetworkEditorV4() {
   const incomingSystemIds = useMemo(() => new Set(
     project.relations.filter((relation) => relation.target.kind === "system").map((relation) => relation.target.systemId),
   ), [project.relations]);
+  const [fontRevision, setFontRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setFontRevision(n => n + 1);
+    document.fonts?.addEventListener("loadingdone", refresh);
+    return () => document.fonts?.removeEventListener("loadingdone", refresh);
+  }, []);
+  const scene = useMemo(() => fitSystemNames(project, entryClearance), [project, fontRevision]);
+  const ruleShift = selectedRealizationRule
+    ? (scene.realizationRules.find(r => r.id === selectedRealizationRule.id)?.position.x ?? selectedRealizationRule.position.x) - selectedRealizationRule.position.x
+    : 0;
+  const sceneRef = useRef(scene);
+  useEffect(() => { sceneRef.current = scene; }, [scene]);
   const memberBraces = useMemo(() => {
     const positions = new Map<string, number>();
-    for (const group of project.groups) {
-      const x = bracePosition(group, project);
+    for (const group of scene.groups) {
+      const x = bracePosition(group, scene);
       for (const id of group.systemIds) positions.set(id, x);
     }
     return positions;
-  }, [project]);
+  }, [scene]);
   const recursiveEntrySystemIds = useMemo(() => new Set(project.relations.filter((relation) => isStandaloneRecursiveEntry(relation, project)).map((relation) => relation.target.systemId)), [project]);
-  const fanouts = useMemo(() => buildFanouts(project), [project]);
+  const fanouts = useMemo(() => buildFanouts(scene), [scene]);
   const canMergeSelection = mergeSelection.length === 2 && !tool && !selectedSystemId && !selectedGroupId;
 
   const announce = useCallback((message: string) => {
@@ -1302,9 +1329,12 @@ export function SystemNetworkEditorV4() {
     </label>
   );
 
+  const initialSystem = selectedSystem && !incomingSystemIds.has(selectedSystem.id) && !memberBraces.has(selectedSystem.id)
+    ? scene.systems.find(s => s.id === selectedSystem.id) : undefined;
   const braceOwner = selectedGroup ?? (selectedSystem && project.groups.find(g => g.systemIds.includes(selectedSystem.id)));
-  const spacingMember = selectedGroup ? null : selectedSystem;
-  const braceGap = braceOwner && ((spacingMember?.position.x ?? nearestSystemX(braceOwner, project)) - bracePosition(braceOwner, project));
+  const spacingMember = selectedGroup ? null : scene.systems.find(s => s.id === selectedSystem?.id);
+  const drawnBrace = scene.groups.find(group => group.id === braceOwner?.id);
+  const braceGap = drawnBrace && ((spacingMember?.position.x ?? nearestSystemX(drawnBrace, scene)) - bracePosition(drawnBrace, scene));
   const braceControl = braceOwner && braceGap != null && Number.isFinite(braceGap) && (
     <label title={spacingMember ? "Distance from the brace to this system" : "Distance from the brace to the nearest system"}>
       Brace spacing
@@ -1328,9 +1358,14 @@ export function SystemNetworkEditorV4() {
               if (!member) return;
               // Pin legacy groups before moving the leftmost member.
               group.braceX = bracePosition(group, draft);
-              member.position.x = group.braceX + value;
+              const minimum = (spacingMember.fit?.required ?? 0) - 8 - tipOffset(spacingMember);
+              field.value = String(Math.max(minimum, value));
+              member.position.x = group.braceX + Math.max(minimum, value);
             } else {
-              group.braceX = nearestSystemX(group, draft) - value;
+              const minimum = Math.min(...scene.systems.filter(s => group.systemIds.includes(s.id))
+                .map(s => (s.fit?.required ?? 0) - 8 - tipOffset(s)));
+              field.value = String(Math.max(minimum, value));
+              group.braceX = nearestSystemX(group, draft) - Math.max(minimum, value);
             }
           });
         }} />
@@ -2018,6 +2053,15 @@ export function SystemNetworkEditorV4() {
     setSelectedRealizationRuleId(null);
   }, [announce, tool]);
 
+  function draggedElements(root: SVGGElement, attached: ReturnType<typeof attachedBranches>) {
+    const elements: Element[] = [root];
+    for (const node of root.ownerSVGElement!.querySelectorAll<SVGGElement>(".sn-system, .simultaneity-group, .sn-realization-rule")) {
+      if (attached.members.has(node.dataset.systemId ?? "") || attached.groups.has(node.dataset.groupId ?? "")
+        || attached.rules.has(node.dataset.ruleId ?? "")) elements.push(node);
+    }
+    return elements;
+  }
+
   const startGroupDrag = useCallback((event: ReactPointerEvent<SVGGElement>, group: SimultaneityGroup) => {
     if (event.button !== 0 || tool || (event.target as Element).closest("[data-anchor]")) return;
     event.preventDefault();
@@ -2029,26 +2073,18 @@ export function SystemNetworkEditorV4() {
     setSelectedRelationId(null);
     setSelectedRealizationRuleId(null);
     const before = cloneProject(projectRef.current);
-    const members = new Set(group.systemIds);
-    const origins = new Map(before.systems.filter((item) => members.has(item.id)).map((item) => [item.id, { ...item.position }]));
+    const attached = attachedBranches(before, group);
     const start = { x: event.clientX, y: event.clientY };
-    const membersOnCanvas = Array.from(svgRef.current!.querySelectorAll<SVGGElement>(".sn-system")).filter(node => members.has(node.dataset.systemId!));
+    const membersOnCanvas = draggedElements(event.currentTarget, attached);
     const snap = beginAlignment(event.currentTarget.querySelector(".sn-group-hit") ?? event.currentTarget,
-      viewRef.current.zoom, setGuides, [event.currentTarget, ...membersOnCanvas]);
+      viewRef.current.zoom, setGuides, membersOnCanvas);
     let moved = false;
     const onMove = (moveEvent: PointerEvent) => {
       if (Math.hypot(moveEvent.clientX - start.x, moveEvent.clientY - start.y) < 3 && !moved) return;
       moved = true;
       const zoom = viewRef.current.zoom;
       const delta = snap({x:(moveEvent.clientX - start.x) / zoom, y:(moveEvent.clientY - start.y) / zoom});
-      updateLive((draft) => {
-        const owner = draft.groups.find(item => item.id === group.id);
-        if (owner) owner.braceX = bracePosition(group, before) + delta.x;
-        draft.systems.forEach((item) => {
-          const origin = origins.get(item.id);
-          if (origin) item.position = { x: origin.x + delta.x, y: origin.y + delta.y };
-        });
-      });
+      updateLive(draft => attached.translate(draft, delta));
     };
     const onUp = () => {
       setGuides([]);
@@ -2083,25 +2119,46 @@ export function SystemNetworkEditorV4() {
     setSelectedGroupId(null);
     setSelectedFeatureId(null);
     setSelectedLabel(null);
+    setSelectedRelationId(null);
+    setSelectedStatementId(null);
     setSelectedRealizationRuleId(null);
     const before = cloneProject(projectRef.current);
     const start = { x: event.clientX, y: event.clientY };
-    const origin = { ...system.position };
+    const original = before.systems.find(s => s.id === system.id)!;
+    const origin = original.position;
+    const hit = event.target as Element;
+    const onBracket = !!hit.closest(".sn-resize-hit");
+    let resizing = false;
+    const whole = !!event.currentTarget.querySelector(".sn-move-hit");
+    const attached = whole ? attachedBranches(before, system) : null;
+    const ignored = attached ? draggedElements(event.currentTarget, attached) : [event.currentTarget];
     const snap = beginAlignment(event.currentTarget.querySelector(".sn-square-bracket,.sn-slanted-branch,.sn-junction-feature") ?? event.currentTarget,
-      viewRef.current.zoom, setGuides, [event.currentTarget]);
+      viewRef.current.zoom, setGuides, ignored);
     let moved = false;
     const onMove = (moveEvent: PointerEvent) => {
       if (!moved && Math.hypot(moveEvent.clientX - start.x, moveEvent.clientY - start.y) < 4) return;
+      if (!moved) resizing = onBracket && Math.abs(moveEvent.clientX - start.x) >= Math.abs(moveEvent.clientY - start.y);
       moved = true;
       const zoom = viewRef.current.zoom;
       const delta = snap({x:(moveEvent.clientX - start.x) / zoom, y:(moveEvent.clientY - start.y) / zoom});
       updateLive((draft) => {
         const target = draft.systems.find((item) => item.id === system.id);
         if (!target) return;
+        if (resizing && system.fit) {
+          const min = Math.max(30, system.fit.required);
+          const desired = system.fit.run + delta.x;
+          if (desired <= min && system.fit.run <= min) {
+            if (original.entryLength === undefined) delete target.entryLength;
+            else target.entryLength = original.entryLength;
+          } else target.entryLength = Math.max(min, desired);
+          return;
+        }
+        if (attached) return attached.translate(draft, delta);
         const owner = draft.groups.find(item => item.id === group?.id);
         if (owner) owner.braceX = fixedX;
+        const pushed = delta.x > 0 ? system.fit?.push ?? 0 : 0;
         target.position = {
-          x: Math.max(fixedX == null ? -Infinity : fixedX + MIN_BRACE_SPACING, origin.x + delta.x),
+          x: Math.max(fixedX == null ? -Infinity : fixedX + MIN_BRACE_SPACING, origin.x + pushed + delta.x),
           y: origin.y + delta.y,
         };
       });
@@ -2198,7 +2255,7 @@ export function SystemNetworkEditorV4() {
       updateLive((draft) => {
         const item = draft.relations.find((candidate) => candidate.id === relation.id);
         if (!item) return;
-        const ends = recursiveEndpoints(draft, item);
+        const ends = recursiveEndpoints(sceneRef.current, item);
         if (!ends) return;
         const midpoint = { x: (ends.source.x + ends.target.x) / 2, y: (ends.source.y + ends.target.y) / 2 };
         const next = original.map((point) => ({ ...point })) as [Point, Point];
@@ -2258,7 +2315,7 @@ export function SystemNetworkEditorV4() {
           const b = eventToWorld(upEvent.clientX, upEvent.clientY);
           const left = Math.min(a.x, b.x), right = Math.max(a.x, b.x);
           const top = Math.min(a.y, b.y), bottom = Math.max(a.y, b.y);
-          const current = projectRef.current;
+          const current = sceneRef.current;
           const included = current.systems.filter((system) =>
             system.position.x >= left && system.position.x <= right && systemCentreY(system) >= top && systemCentreY(system) <= bottom);
           const includedIds = new Set(included.map((system) => system.id));
@@ -2327,10 +2384,10 @@ export function SystemNetworkEditorV4() {
   }, [updateLive]);
 
   const drawingBounds = useCallback(() => {
-    const bounds = projectBounds(projectRef.current);
+    const bounds = projectBounds(sceneRef.current);
     let left = bounds.x, top = bounds.y;
     let right = left + bounds.width, bottom = top + bounds.height;
-    svgRef.current?.querySelectorAll<SVGGraphicsElement>(".sn-system-name,.sn-statement-drag,.sn-label,.sn-example,.simultaneity-group").forEach((element) => {
+    svgRef.current?.querySelectorAll<SVGGraphicsElement>(".sn-system-name,.sn-statement-drag,.sn-label,.sn-example,.simultaneity-group,.sn-line").forEach((element) => {
       const box = element.getBBox();
       left = Math.min(left, box.x - 12);
       top = Math.min(top, box.y - 12);
@@ -2405,7 +2462,7 @@ export function SystemNetworkEditorV4() {
   const prepareSvg = useCallback(() => {
     if (!svgRef.current || (!projectRef.current.systems.length && !projectRef.current.examples?.length)) return null;
     const clone = svgRef.current.cloneNode(true) as SVGSVGElement;
-    clone.querySelectorAll(".sn-guides,.sn-canvas-background,.sn-selection-box,.sn-group-hit,.sn-system-hit,.sn-system-selection,.sn-feature-selection,.sn-text-selection,.sn-anchor,.sn-entry-target,.sn-route-handle,.sn-recursive-hit,.sn-statement-hit,.sn-rule-selected-dot").forEach((element) => element.remove());
+    clone.querySelectorAll(".sn-resize-hit,.sn-move-hit,.sn-guides,.sn-canvas-background,.sn-selection-box,.sn-group-hit,.sn-system-hit,.sn-system-selection,.sn-feature-selection,.sn-text-selection,.sn-anchor,.sn-entry-target,.sn-route-handle,.sn-recursive-hit,.sn-statement-hit,.sn-rule-selected-dot").forEach((element) => element.remove());
     clone.querySelectorAll(".sn-realization-label").forEach(element => {
       for (const name of ["data-tip-x", "data-tip-y", "data-active", "data-locked"]) element.removeAttribute(name);
     });
@@ -2573,21 +2630,18 @@ export function SystemNetworkEditorV4() {
   return (
     <TooltipProvider delayDuration={300}>
       <main
-  onChangeCapture={(event) => {
-    const el = event.target;
-    if (!(el instanceof HTMLTextAreaElement)) return;
-
-    const input = event.nativeEvent;
-    if (!(input instanceof InputEvent) ||
-        input.inputType !== "insertFromPaste") return;
-
-    if (!el.value.includes("\uF0E0")) return;
-
-    const pos = el.selectionStart;
-    el.value = el.value.replace(/\uF0E0/g, "→");
-    el.setSelectionRange(pos, pos);
-  }}
-  className={`editor-shell sn-editor-shell ${hideFormat ? "hide-format" : ""} ${leftCollapsed ? "is-left-collapsed" : ""} ${rightCollapsed ? "is-right-collapsed" : ""}`}>
+        onPasteCapture={event => {
+          const box = event.target;
+          if (!(box instanceof HTMLTextAreaElement) || box.readOnly || box.disabled) return;
+          const text = event.clipboardData.getData("text/plain");
+          // Only transform the pasted fragment. Do not reinterpret existing content.
+          const next = text.replace(/\uF0E0/g, "→").replace(/<-->|\uF0F3/g, "↔");
+          if (next === text) return;
+          event.preventDefault();
+          box.setRangeText(next, box.selectionStart, box.selectionEnd, "end");
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+        }}
+        className={`editor-shell sn-editor-shell ${hideFormat ? "hide-format" : ""} ${leftCollapsed ? "is-left-collapsed" : ""} ${rightCollapsed ? "is-right-collapsed" : ""}`}>
         <header className="editor-toolbar">
           <div className="brand-lockup" aria-label="System Network Editor">
             <span className="brand-mark" aria-hidden="true"><span>→</span><b>[</b></span>
@@ -2622,7 +2676,7 @@ export function SystemNetworkEditorV4() {
               {selectedRealizationRule && <>
               <label className="field-label">Source line shape<Select value={selectedRealizationRule.routing ?? "orthogonal"} onValueChange={(routing: "orthogonal" | "angled") => updateRealizationRule((rule) => { rule.routing = routing; })}><SelectTrigger className="field-select"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="orthogonal">Right angle</SelectItem><SelectItem value="angled">Straight to shared entry</SelectItem></SelectContent></Select></label>
               <>
-                <label>Entry X<input type="number" value={selectedRealizationRule.position.x} onChange={(event) => updateRealizationRule((rule) => { rule.position.x = Number(event.target.value) || 0; })} /></label>
+                <label>Entry X<input type="number" value={selectedRealizationRule.position.x + ruleShift} onChange={(event) => updateRealizationRule((rule) => { rule.position.x = (Number(event.target.value) || 0) - ruleShift; })} /></label>
                 <label>Entry Y<input type="number" value={selectedRealizationRule.position.y} onChange={(event) => updateRealizationRule((rule) => { rule.position.y = Number(event.target.value) || 0; })} /></label>
                 <label>Opening<input type="number" min="24" max="180" value={selectedRealizationRule.opening ?? SHARED_REALISATION_OPENING} onChange={(event) => updateRealizationRule((rule) => { rule.opening = Math.max(24, Math.min(180, Number(event.target.value) || SHARED_REALISATION_OPENING)); })} /></label>
               </>
@@ -2665,6 +2719,32 @@ export function SystemNetworkEditorV4() {
               </label>)}
             </div> : (selectedSystem || selectedGroup) ? <div className="layout-tools">
               {!selectedFeature && braceControl}
+              {initialSystem?.fit && !selectedFeature && !selectedLabel && <>
+                <label title="Drag the arrow to move the system. Drag the bracket to resize.">
+                  Arrow length
+                  <input key={initialSystem.id + initialSystem.fit.run} type="number"
+                    min={Math.max(30, initialSystem.fit.required)} step={1}
+                    defaultValue={Math.round(initialSystem.fit.run)}
+                    onKeyDown={e => {
+                      if (e.key === "Escape") e.currentTarget.value = String(Math.round(initialSystem.fit!.run));
+                      if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+                    }}
+                    onBlur={e => {
+                      const field = e.currentTarget;
+                      const n = field.valueAsNumber;
+                      const current = Math.round(initialSystem.fit!.run);
+                      if (!Number.isFinite(n) || Math.round(n) === current) { field.value = String(current); return; }
+                      const length = Math.max(30, Math.round(n));
+                      field.value = String(Math.max(length, initialSystem.fit!.required));
+                      updateSystem(initialSystem.id, item => { item.entryLength = length; });
+                    }} />
+                </label>
+                {initialSystem.entryLength !== undefined && <Button variant="ghost" size="sm"
+                  title="Return to automatic arrow length" aria-label="Reset arrow length"
+                  onClick={() => updateSystem(initialSystem.id, s => { delete s.entryLength; })}>
+                  <RotateCcw aria-hidden="true" />
+                </Button>}
+              </>}
               {selectedSystem && !selectedFeature && (
                 <label title="Feature spacing in pixels">Feature spacing
                   <input  type="number" min="42" max="180" step="1" value={spacingDraft}
@@ -2873,13 +2953,13 @@ export function SystemNetworkEditorV4() {
             <ActiveStatement.Provider value={selectedStatement?.id}>
             <g className="sn-canvas-viewport" transform={`translate(${project.view.offset.x} ${project.view.offset.y}) scale(${project.view.zoom})`}>
               {[...fanouts.values()].map((fanout, index) => <FanoutSvg key={index} fanout={fanout} />)}
-              {project.relations.map((relation) => <RelationSvg key={relation.id} relation={relation} project={project} fanouts={fanouts}
+              {project.relations.map((relation) => <RelationSvg key={relation.id} relation={relation} project={scene} fanouts={fanouts}
                 selected={selectedRelationId === relation.id}
                 onSelect={(id) => { setSelectedRelationId(id); setSelectedRealizationRuleId(null); setSelectedSystemId(relation.target.systemId); setSelectedFeatureId(null); setSelectedLabel(null); }}
                 onDragRoute={startRecursiveRouteDrag} />)}
-              {(project.realizationRules ?? []).map((rule) => <RealizationRuleSvg key={rule.id} rule={rule} project={project} selected={selectedRealizationRuleId === rule.id}
+              {scene.realizationRules.map((rule) => <RealizationRuleSvg key={rule.id} rule={rule} project={scene} selected={selectedRealizationRuleId === rule.id}
                 onSelect={() => selectSharedRealisation(rule.id)} onDrag={(event) => startStatementDrag(event, { ruleId: rule.id })} />)}
-              {project.systems.map((system) => (
+              {scene.systems.map((system) => (
                 <SystemDiagram
                   key={system.id}
                   system={system}
@@ -2927,21 +3007,21 @@ export function SystemNetworkEditorV4() {
                   onLabelDragStart={startLabelDrag}
                 />
               ))}
-              {project.groups.map((group) => <GroupSvg key={group.id} group={group} project={project} selected={selectedGroupId === group.id} tool={tool}
+              {scene.groups.map((group) => <GroupSvg key={group.id} group={group} project={scene} selected={selectedGroupId === group.id} tool={tool}
                 onSelect={(id, kind) => { setSelectedGroupId(id); setSelectedSystemId(null); setSelectedFeatureId(null); setSelectedLabel(kind ? { systemId: id, kind, key: kind } : null); setSelectedRelationId(null); setSelectedRealizationRuleId(null); }}
                 onAnchorClick={handleAnchorClick} onDragStart={startGroupDrag} />)}
-              {[...project.systems, ...project.groups].map(owner => {
+              {[...scene.systems, ...scene.groups].map(owner => {
                 const statement = owner.entryStatement;
                 if (!statement) return null;
                 let anchor: Point;
                 let style: LabelStyle | undefined;
                 if ("systemIds" in owner) {
                   if (owner.entrySource) return null;
-                  const members = project.systems.filter(item => owner.systemIds.includes(item.id));
+                  const members = scene.systems.filter(item => owner.systemIds.includes(item.id));
                   if (!members.length) return null;
                   style = owner.labelStyle;
                   const middle = (Math.min(...members.map(item => item.position.y)) + Math.max(...members.map(item => item.position.y + nodeHeight(item)))) / 2;
-                  anchor = { x: bracePosition(owner, project) - 26 - entryClearance(statement, project.typography, 8, style) + labelOffset(style).x, y: middle + labelOffset(style).y };
+                  anchor = { x: bracePosition(owner, scene) - 26 - (owner.fit?.extension ?? 0) - entryClearance(statement, project.typography, 8, style) + labelOffset(style).x, y: middle + labelOffset(style).y };
                 } else {
                   if (incomingSystemIds.has(owner.id) || memberBraces.has(owner.id)) return null;
                   style = owner.entryTextStyle;
@@ -3337,7 +3417,9 @@ export function SystemNetworkEditorV4() {
           {!selectedGroup && !selectedRealizationRule && selectedSystem && !selectedRelation && !selectedFeature && <div className="property-actions"><Button variant="outline" size="sm" onClick={() => duplicateSystem(selectedSystem.id)}><Copy /> Duplicate</Button><Button variant="ghost" size="sm" className="delete-action" onClick={() => removeSystem(selectedSystem.id)}><Trash2 /> Delete</Button></div>}
         </aside>
 
-        <footer className="editor-statusbar"><span><i className="status-light" />{status}</span><span className="status-help">Esc cancels a relation tool · ⌘/Ctrl+S saves</span><span>v6.6</span></footer>
+        <footer className="editor-statusbar"><span><i className="status-light" />{status}</span><span className="status-help">{!tool && initialSystem && !selectedFeature && !selectedLabel
+          ? "Drag the arrow to move the system · Drag the bracket sideways to resize"
+          : "Esc cancels a relation tool · ⌘/Ctrl+S saves"}</span><span>v6.7</span></footer>
       </main>
     </TooltipProvider>
   );

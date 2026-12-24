@@ -592,3 +592,16 @@
   border-color:#56859a;
   background:#f0f7fa;
 }
+
+/* Larger hit zones on the entry shaft and bracket, excluded from exports. */
+.sn-move-hit, .sn-resize-hit {
+  fill: none;
+  stroke: transparent;
+  pointer-events: stroke;
+  vector-effect: non-scaling-stroke;
+  touch-action: none;
+}
+.sn-move-hit { stroke-width: 15; cursor: grab; }
+.sn-move-hit:active { cursor: grabbing; }
+.sn-resize-hit { stroke-width: 18; cursor: ew-resize; }
+.sn-move-hit:hover, .sn-resize-hit:hover { stroke: rgba(40,113,145,.12); stroke-linecap: round; }
