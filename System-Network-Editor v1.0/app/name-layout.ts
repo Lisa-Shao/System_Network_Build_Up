@@ -1,5 +1,5 @@
 import {
-  bracePosition, labelSvgStyle, nodeHeight, resolveAnchor, systemCentreY, systemNameFontSize,
+  bracePosition, branchStart, groupGeometry, groupInputs, labelSvgStyle, resolveAnchor, systemCentreY, systemNameFontSize,
   type LabelStyle, type Project, type Relation, type SimultaneityGroup,
   type SystemNode, type Typography,
 } from "./network-model";
@@ -34,7 +34,7 @@ export function tipOffset(system: SystemNode) {
 
 export function isStandaloneRecursiveEntry(relation: Relation, project: Project) {
   return relation.kind === "recursive" && relation.target.kind === "condition"
-    && relation.sources[0]?.systemId === relation.target.systemId
+    && project.systems.some(s => s.id === relation.target.systemId && !hasLogicalEntry(s))
     && !project.groups.some(g => g.systemIds.includes(relation.target.systemId))
     && !project.relations.some(r => r.target.kind === "system" && r.target.systemId === relation.target.systemId);
 }
@@ -84,19 +84,23 @@ export function fitSystemNames(project: Project,
     if (placed.has(group.id) || placing.has(group.id)) return;
     placing.add(group.id);
     const fit = group.fit;
-    if (group.entrySource) {
-      const shift = place(group.entrySource.systemId);
-      const source = resolveAnchor(scene, group.entrySource);
+    const inputs = groupInputs(group);
+    if (inputs.length) {
+      const shift = Math.max(...inputs.map(a => place(a.systemId)));
+      const points = inputs.map(a => resolveAnchor(scene, a)).filter(p => !!p);
       group.braceX += shift;
-      if (source) {
-        const members = group.systemIds.map(id => nodes.get(id)).filter(n => !!n);
-        const middle = (Math.min(...members.map(s => s.position.y)) +
-          Math.max(...members.map(s => s.position.y + nodeHeight(s)))) / 2;
-        const angled = Math.abs(source.y - middle) > .5;
-        const available = group.braceX - 18 - source.x;
-        fit.push = fit.required ? Math.max(0, fit.required + (angled ? 16 : 0) - available) : 0;
+      if (points.length) {
+        const available = group.braceX - 18 - Math.max(...points.map(p => p.x));
+        if (group.linkedEntry) {
+          const base = group.linkedEntry.logic === "conjunction" ? 56 : 62;
+          fit.run = Math.max(base, fit.required);
+          fit.push = Math.max(0, fit.run - base, fit.run + 80 - available);
+        } else {
+          const straight = Math.abs(points[0].y - groupGeometry(group, scene).middle) < .001;
+          fit.push = Math.max(0, Math.max(16, fit.required) + (straight ? 0 : 16) - available);
+          fit.run = straight ? available + fit.push : Math.max(16, fit.required);
+        }
         group.braceX += fit.push;
-        fit.run = angled ? Math.max(16, fit.required) : available + fit.push;
       }
       fit.shift = shift + fit.push;
     } else {
@@ -137,7 +141,7 @@ export function fitSystemNames(project: Project,
           const base = edge.kind === "conjunction" ? 56 : Math.max(36, edge.disjunctionShape?.distance ?? 62);
           const run = Math.max(base, fit.required);
           const sourceX = Math.max(...points.map(p => p.x));
-          if (fit.required) shift = Math.max(shift, inherited + run - base, sourceX + 48 + run - tip);
+          shift = Math.max(shift, inherited + run - base, sourceX + 80 + run - tip);
           fit.run = run;
         } else {
           const source = points[0];
@@ -145,7 +149,7 @@ export function fitSystemNames(project: Project,
             left = source.x;
             slopeY = source.y - systemCentreY(system);
           }
-          if (fit.required) shift = Math.max(shift, source.x + fit.required - tip);
+          shift = Math.max(shift, source.x + Math.max(12, fit.required) - tip);
         }
       }
       fit.shift = shift;
@@ -157,7 +161,7 @@ export function fitSystemNames(project: Project,
       }
     } else if (group) {
       placeGroup(group);
-      const base = tip + group.fit.shift - (group.braceX - 8);
+      const base = tip + group.fit.shift - branchStart(group, scene, system);
       fit.push = fit.required ? Math.max(0, fit.required - base) : 0;
       fit.run = base + fit.push;
       fit.shift = group.fit.shift + fit.push;
@@ -179,6 +183,15 @@ export function fitSystemNames(project: Project,
   }
   for (const group of groups) placeGroup(group);
   for (const system of systems) place(system.id);
+  // Share exactly the same AND/OR paths and fan-out ports with ordinary systems.
+  // Synthetic edges are for drawing only and are never stored in the project.
+  scene.relations = [...project.relations];
+  for (const g of groups) {
+    if (g.linkedEntry) scene.relations.push({
+      id: "linked-" + g.id, kind: g.linkedEntry.logic, sources: g.linkedEntry.sources,
+      target: { kind: "group", systemId: g.id, key: "entry" },
+    });
+  }
   scene.realizationRules = (project.realizationRules ?? []).map(rule => {
     const shift = rule.sources.length
       ? Math.max(...rule.sources.map(a => nodes.get(a.systemId)?.fit.shift ?? 0)) : 0;
@@ -209,7 +222,8 @@ export function attachedBranches(project: Project, root: SystemNode | Simultanei
       }
     }
     for (const group of project.groups) {
-      if (!groups.has(group.id) && group.entrySource && members.has(group.entrySource.systemId)) {
+      const inputs = groupInputs(group);
+      if (!groups.has(group.id) && inputs.length && inputs.every(a => members.has(a.systemId))) {
         group.systemIds.forEach(id => members.add(id));
         groups.add(group.id);
         changed = true;
